@@ -1740,3 +1740,13 @@ body.modal-open { overflow: hidden; }
 @media print {
   .skip-link, .mobile-menu, .table-scroll-hint { display: none !important; }
 }
+
+/* Keep the scrolling viewport within its panel; wide columns belong to the table. */
+@media screen {
+  .table-wrap { min-width: 0; max-width: 100%; }
+  .table-wrap.monthly-summary-table > table { min-width: 1500px; }
+  .table-wrap.monthly-history-table > table { min-width: 1280px; }
+  .table-wrap.score-sync-table > table { min-width: 980px; }
+  .nav-item[data-step]::after { display: none; }
+  .monthly-toolbar > .badge { align-self: center; }
+}

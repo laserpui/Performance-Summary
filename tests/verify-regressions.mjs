@@ -30,7 +30,7 @@ check('release version has one source of truth', () => {
 });
 
 check('HTML assets are cache-busted and external icon script has integrity', () => {
-  assert.match(html, /styles\.css\?v=1\.0\.16/);
+  assert.match(html, /styles\.css\?v=1\.0\.17/);
   assert.match(html, /firebase-config\.js\?v=2\.0\.3/);
   assert.match(html, /firebase-service\.js\?v=1\.0\.16/);
   assert.match(html, /app\.js\?v=1\.0\.19/);
