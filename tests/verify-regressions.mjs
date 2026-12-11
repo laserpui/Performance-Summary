@@ -1,0 +1,280 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const read = (relativePath) => readFile(path.join(projectRoot, relativePath), 'utf8');
+
+const [app, service, config, html, rules, firebaseConfig, styles] = await Promise.all([
+  read('docs/app.js'),
+  read('docs/firebase-service.js'),
+  read('docs/firebase-config.js'),
+  read('docs/index.html'),
+  read('firebase/firestore.rules'),
+  read('firebase.json').then(JSON.parse),
+  read('docs/styles.css'),
+]);
+
+const checks = [];
+function check(name, assertion) {
+  assertion();
+  checks.push(name);
+}
+
+check('release version has one source of truth', () => {
+  assert.match(config, /releaseVersion:\s*['\x22]1\.0\.13['\x22]/);
+  assert.match(service, /CONFIG\.releaseVersion\s*\|\|\s*'1\.0\.13'/);
+  assert.match(app, /EMPLOYEE_HUB_FIREBASE_CONFIG\?\.releaseVersion\s*\|\|\s*'1\.0\.13'/);
+  assert.doesNotMatch(service, /releaseVersion\s*!==\s*['\x22]1\.0\.3['\x22]/);
+});
+
+check('HTML assets are cache-busted and external icon script has integrity', () => {
+  assert.match(html, /styles\.css\?v=1\.0\.16/);
+  assert.match(html, /firebase-config\.js\?v=2\.0\.3/);
+  assert.match(html, /firebase-service\.js\?v=1\.0\.16/);
+  assert.match(html, /app\.js\?v=1\.0\.19/);
+  assert.match(html, /integrity=['\x22]sha384-/);
+  assert.match(html, /crossorigin=['\x22]anonymous['\x22]/);
+});
+
+check('calendar defaults and browser navigation are local-time safe', () => {
+  assert.match(app, /monthlyMonth:\s*currentYearMonth\(\)/);
+  assert.match(app, /addEventListener\(['\x22]hashchange['\x22]/);
+  assert.match(app, /addEventListener\(['\x22]popstate['\x22]/);
+});
+
+check('date, month, and year controls use Gregorian international presentation', () => {
+  const temporalInputs = [...app.matchAll(/<input[^>]+type="(?:date|month)"[^>]*>/g)].map((match) => match[0]);
+  assert.equal(temporalInputs.length, 13);
+  for (const input of temporalInputs) {
+    assert.match(input, /lang="en-GB"/);
+    assert.match(input, /data-calendar="gregorian"/);
+  }
+  assert.match(app, /function annualYearOptions[\s\S]*?\$\{year - 543\}/);
+  assert.match(app, /function performanceYearOptions[\s\S]*?\$\{year - 543\}/);
+  assert.match(app, /EmployeeHubDatabase\.addPerformanceYear\(Number\(value\) \+ 543\)/);
+  assert.match(app, /id="balanceYearFilter"[^>]+ค\.ศ\./);
+  assert.doesNotMatch(app, /label: "ปีประเมิน \(พ\.ศ\.\)"/);
+});
+
+check('workday export keeps one employee row and aggregates leave types into columns', () => {
+  assert.match(app, /id="leaveMonthFilter"\s+type="month"/);
+  assert.match(app, /if \(!\/\^\\d\{4\}-\\d\{2\}\$\/\.test\(selectedMonth\)\) return/);
+  assert.match(app, /record\.yearMonth[^\n]+!== state\.workdayMonth/);
+  assert.match(app, /function exportWorkdayCsv\(\)/);
+  assert.match(app, /\["เดือน", "รหัสพนักงาน", "ชื่อพนักงาน", "นาทีสาย", "คะแนนเวลา", "ลาป่วย \(วัน\)", "ลากิจ \(วัน\)"/);
+  assert.match(app, /leaveByEmployee\.set\(record\.employeeId, \{ sick: 0, personal: 0, vacation: 0, other: 0/);
+  assert.doesNotMatch(app, /\["วันลา", state\.workdayMonth/);
+  assert.match(app, /workday-attendance-leave-\$\{state\.workdayMonth\}\.csv/);
+  assert.doesNotMatch(app, /function exportAttendanceCsv\(\)/);
+  assert.doesNotMatch(app, /function exportLeaveCsv\(\)/);
+
+  const source = app.match(/function exportWorkdayCsv\(\) \{[\s\S]*?\n\}/)?.[0] || '';
+  let downloaded = null;
+  const employees = [
+    { id: 'e1', employeeCode: 'E001', fullName: 'คนที่หนึ่ง' },
+    { id: 'e2', employeeCode: 'E002', fullName: 'คนที่สอง' },
+  ];
+  const state = {
+    workdayTab: 'leave',
+    workdayMonth: '2026-08',
+    leaveEmployeeId: 'e1',
+    leaveTypeFilter: 'sick',
+    attendanceMonthly: [
+      { employeeId: 'e1', yearMonth: '2026-08', lateMinutes: 35, lateScore: 90, updatedAt: '2026-08-31' },
+      { employeeId: 'e2', yearMonth: '2026-08', lateMinutes: 0, lateScore: 100, updatedAt: '2026-08-31' },
+    ],
+    leaveRecords: [
+      { employeeId: 'e1', yearMonth: '2026-08', date: '2026-08-10', leaveType: 'sick', days: 1, note: 'ไข้หวัด', updatedAt: '2026-08-10' },
+      { employeeId: 'e1', yearMonth: '2026-08', date: '2026-08-12', leaveType: 'sick', days: 2, note: 'พักฟื้น', updatedAt: '2026-08-12' },
+      { employeeId: 'e1', yearMonth: '2026-08', date: '2026-08-20', leaveType: 'vacation', days: 0.5, note: '', updatedAt: '2026-08-20' },
+      { employeeId: 'e2', yearMonth: '2026-08', date: '2026-08-22', leaveType: 'personal', days: 1, note: '', updatedAt: '2026-08-22' },
+    ],
+  };
+  const runExport = Function('state', 'sortedActiveEmployees', 'normalizedLeaveType', 'showToast', 'downloadCsv',
+    `${source}; return exportWorkdayCsv();`);
+  const dependencies = [
+    state,
+    () => employees,
+    (type) => type,
+    () => assert.fail('export unexpectedly reported no data'),
+    (rows, filename) => { downloaded = { rows, filename }; },
+  ];
+  runExport(...dependencies);
+  assert.equal(downloaded.filename, 'workday-attendance-leave-2026-08.csv');
+  assert.equal(downloaded.rows.length, 2);
+  assert.equal(downloaded.rows[1][1], 'E001');
+  assert.equal(downloaded.rows[1][3], 35);
+  assert.equal(downloaded.rows[1][5], 3);
+  assert.equal(downloaded.rows[1][6], 0);
+  assert.equal(downloaded.rows[1][7], 0.5);
+  assert.equal(downloaded.rows[1][9], 3.5);
+  assert.equal(downloaded.rows[1][10], 'ไข้หวัด | พักฟื้น');
+
+  state.workdayTab = 'attendance';
+  runExport(...dependencies);
+  assert.equal(downloaded.rows.length, 3);
+  assert.deepEqual(downloaded.rows.slice(1).map((row) => row[1]), ['E001', 'E002']);
+  assert.equal(downloaded.rows[2][6], 1);
+});
+
+check('performance summary exports only the selected month with ranking and KPI detail', () => {
+  assert.match(app, /id="exportPerformanceMonthlyCsv"/);
+  assert.match(app, /function exportPerformanceMonthlyCsv\(\)/);
+  assert.match(app, /performance-summary-monthly-\$\{state\.performanceYear\}-\$\{monthNumber\}\.csv/);
+  assert.match(app, /\["อันดับ", "ปี", "เดือน", "รหัสพนักงาน", "ชื่อพนักงาน", \.\.\.PERFORMANCE_KPIS/);
+
+  const source = app.match(/function exportPerformanceMonthlyCsv\(\) \{[\s\S]*?\n\}/)?.[0] || '';
+  let downloaded = null;
+  const state = {
+    performanceYear: 2569,
+    performanceMonth: 7,
+    performanceEvaluations: [
+      { employeeId: 'e2', year: 2569, month: 7, scores: [80, 80, 80, 80, 80, 80], disciplinePending: true, syncStatus: 'synced', note: 'รอหัวข้อ 6', updatedAt: '2026-08-03' },
+      { employeeId: 'e3', year: 2569, month: 7, scores: [80, 80, 80, 80, 80, 80], disciplinePending: false, syncStatus: 'manual', note: '', updatedAt: '2026-08-02' },
+      { employeeId: 'e1', year: 2569, month: 7, scores: [100, 100, 100, 100, 100, 100], disciplinePending: false, syncStatus: 'synced', note: 'ดีมาก', updatedAt: '2026-08-01' },
+      { employeeId: 'e1', year: 2569, month: 6, scores: [60, 60, 60, 60, 60, 60], disciplinePending: false },
+    ],
+  };
+  const employees = new Map([
+    ['e1', { employeeCode: 'E001', fullName: 'คนที่หนึ่ง', sortOrder: 1 }],
+    ['e2', { employeeCode: 'E002', fullName: 'คนที่สอง', sortOrder: 2 }],
+    ['e3', { employeeCode: 'E003', fullName: 'คนที่สาม', sortOrder: 3 }],
+  ]);
+  const kpis = Array.from({ length: 6 }, (_, index) => ({ title: `KPI ${index + 1}` }));
+  const calculate = (scores) => {
+    const percentage = scores.reduce((sum, value) => sum + value, 0) / scores.length - 5;
+    return { gpa: percentage / 25, percentage };
+  };
+  const runExport = Function('state', 'employeeMap', 'calculatePerformanceSummary', 'performanceResultMeta', 'showToast', 'downloadCsv', 'PERFORMANCE_MONTHS', 'PERFORMANCE_KPIS',
+    `${source}; return exportPerformanceMonthlyCsv();`);
+  runExport(
+    state,
+    () => employees,
+    calculate,
+    (percentage) => ({ label: percentage >= 90 ? 'ยอดเยี่ยม' : 'ดี' }),
+    () => assert.fail('export unexpectedly reported no data'),
+    (rows, filename) => { downloaded = { rows, filename }; },
+    ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม'],
+    kpis,
+  );
+  assert.equal(downloaded.filename, 'performance-summary-monthly-2569-08.csv');
+  assert.equal(downloaded.rows.length, 4);
+  assert.deepEqual(downloaded.rows.slice(1).map((row) => row[3]), ['E001', 'E003', 'E002']);
+  assert.deepEqual(downloaded.rows.slice(1).map((row) => row[0]), [1, 2, '']);
+  assert.equal(downloaded.rows[1][2], 'สิงหาคม');
+  assert.equal(downloaded.rows[1][11], '3.80');
+  assert.equal(downloaded.rows[1][12], '95.00');
+  assert.equal(downloaded.rows[3][14], 'รอกรอกหัวข้อ 6');
+});
+
+
+check('monthly history colors scores relative to each criterion normal score', () => {
+  assert.match(app, /function applyMonthlyHistoryScoreColors\(\)/);
+  assert.match(app, /score > criterion\.normalScore/);
+  assert.match(app, /score < criterion\.normalScore/);
+  assert.match(app, /applyMonthlyHistoryScoreColors\(\);/);
+  assert.ok(app.indexOf('function applyMonthlyHistoryScoreColors') < app.indexOf('function renderMonthlyHistorySection'));
+  assert.match(app, /function renderMonthlyHistorySection\(\) \{\s+const employeesById = employeeMap\(\);/);
+  assert.match(styles, /\.monthly-history-table \.score-good/);
+  assert.match(styles, /\.monthly-history-table \.score-low/);
+});
+
+check('secondary helper copy is hidden without hiding notices or field labels', () => {
+  assert.match(styles, /\.page-description,[\s\S]*?\.panel-head p:not\(\.eyebrow\),[\s\S]*?\.criterion-hint \{ display: none; \}/);
+  assert.doesNotMatch(styles, /\.notice[^}]*display:\s*none/);
+});
+
+check('workday leave writes and removes a linked monthly performance entry atomically', () => {
+  const saveBody = service.match(/async function saveLeaveRecord[\s\S]*?\n  async function deleteLeaveRecord/)?.[0] || '';
+  const deleteBody = service.match(/async function deleteLeaveRecord[\s\S]*?\n  function normalizePolicyNumber/)?.[0] || '';
+  assert.match(service, /async function syncLeaveToMonthlyPerformance/);
+  const rangeHelpers = service.match(/function addIsoDays[\s\S]*?(?=\n  async function syncLeaveToMonthlyPerformance)/)?.[0] || '';
+  const leaveCoveredDates = Function(`${rangeHelpers}; return leaveCoveredDates;`)();
+  assert.deepEqual(leaveCoveredDates('2026-08-19', 3, false), ['2026-08-19', '2026-08-20', '2026-08-21']);
+  assert.deepEqual(leaveCoveredDates('2026-08-21', 3, true), ['2026-08-21', '2026-08-24', '2026-08-25']);
+  assert.match(service, /sourceRecordId: leaveId/);
+  assert.match(service, /return String\(note \|\| ""\)\.trim\(\)\.slice\(0, 1000\)/);
+  assert.match(saveBody, /ensureMonthlyMonthEditable/);
+  assert.match(saveBody, /syncLeaveToMonthlyPerformance/);
+  assert.match(deleteBody, /leaveCoveredDates/);
+  assert.match(deleteBody, /linkedMonthly/);
+  assert.match(rules, /data\.status == 'OTHER_LEAVE'/);
+});
+
+check('daily batch save uses one Firestore batch instead of serial transactions', () => {
+  const body = service.match(/async function saveDailyPerformanceEntriesBatch[\s\S]*?\n  async function /)?.[0] || '';
+  assert.match(body, /writeBatch\(db\)/);
+  assert.match(body, /batch\.commit\(\)/);
+  assert.match(body, /const uid = currentUid\(\)/);
+  assert.match(body, /Promise\.all\(employeeIds\.map/);
+  assert.match(body, /String\(before\?\.source \|\| ''\) === 'Workday Insight'/);
+  assert.match(body, /skippedLeaveCount/);
+  assert.doesNotMatch(body, /await\s+saveDailyPerformanceEntry\(/);
+});
+
+check('critical audit records are committed with their business writes', () => {
+  assert.match(service, /transaction\.set\(auditRef,/);
+  assert.match(service, /batch\.set\(auditRef,/);
+  assert.doesNotMatch(service, /function writePerformanceAuditLog/);
+  assert.doesNotMatch(service, /function writeMonthlyAuditLog/);
+});
+
+check('summary and annual loads avoid unbounded collection scans', () => {
+  assert.match(service, /getCountFromServer/);
+  assert.match(service, /async function loadAnnualSnapshot/);
+  assert.match(service, /orderBy\(['\x22]yearMonth['\x22],\s*['\x22]desc['\x22]\)/);
+});
+
+check('Firestore rules explicitly cover every runtime collection', () => {
+  const collections = [
+    'profiles', 'settings', 'employees', 'employeeNames', 'evaluations',
+    'serviceIncentives', 'hubSettings', 'attendanceMonthly', 'leaveRecords',
+    'workdaySettings', 'dailyPerformanceEntries', 'monthlyPerformanceOverrides',
+    'monthlyPerformanceStatus', 'monthClosures', 'auditLogs',
+  ];
+  for (const collection of collections) {
+    assert.match(rules, new RegExp(`match \/${collection}\/\\{`), `missing rules for ${collection}`);
+  }
+  assert.match(rules, /function monthIsEditable/);
+  assert.match(rules, /data\.lateScore == expectedLateScore\(data\.lateMinutes\)/);
+  assert.match(rules, /versionIncrementsByOne/);
+  assert.equal((rules.match(/\{/g) || []).length, (rules.match(/\}/g) || []).length, 'unbalanced rule braces');
+});
+
+check('hosting uses immutable versioned assets and revalidates HTML', () => {
+  const headers = firebaseConfig.hosting?.headers || [];
+  const assetRule = headers.find((row) => row.source === '**/*.@(js|css)');
+  const htmlRule = headers.find((row) => row.source === '**/*.@(html|json)');
+  const headerValue = (row, key) => row?.headers?.find((item) => item.key === key)?.value || '';
+  assert.match(headerValue(assetRule, 'Cache-Control'), /immutable/);
+  assert.match(headerValue(htmlRule, 'Cache-Control'), /must-revalidate/);
+  assert.doesNotMatch(JSON.stringify(firebaseConfig), /no-store/);
+  assert.match(JSON.stringify(firebaseConfig), /Content-Security-Policy/);
+});
+
+check('monthly leave notes display only the user-entered note', () => {
+  assert.doesNotMatch(service, /Workday Insight - \x24\{labels\[leaveType\]/);
+  const helperSource = app.match(/function monthlyEntryNoteForDisplay\(entry\) \{[\s\S]*?\n\}/)?.[0] || '';
+  const monthlyEntryNoteForDisplay = Function(`${helperSource}; return monthlyEntryNoteForDisplay;`)();
+  assert.equal(monthlyEntryNoteForDisplay({ source: 'Workday Insight', note: 'Workday Insight - ลาพักร้อน 1 วัน: ไปต่างจังหวัด' }), 'ไปต่างจังหวัด');
+  assert.equal(monthlyEntryNoteForDisplay({ source: 'Workday Insight', note: 'ลากิจ 1 วัน' }), '');
+  assert.equal(monthlyEntryNoteForDisplay({ source: 'Workday Insight', note: 'ข้อความจากหมายเหตุ' }), 'ข้อความจากหมายเหตุ');
+  assert.match(app, /escapeHtml\(monthlyEntryNoteForDisplay\(entry\) \|\| "-"\)/);
+});
+
+check('monthly vacation status has its own distinct badge color', () => {
+  assert.match(app, /VACATION:\s*\x22badge-vacation\x22/);
+  assert.match(styles, /\.badge-vacation\s*\{[^}]*color:\s*#6639a6;[^}]*background:\s*#eee5ff;/);
+});
+
+check('monthly and workday leave types use matching labels and unique colors', () => {
+  assert.match(app, /\{ id: \x22VACATION\x22, name: \x22ลาพักร้อน\x22, countsAsWork: false \}/);
+  assert.match(app, /sick: \x22badge-danger\x22,[\s\S]*?personal: \x22badge-progress\x22,[\s\S]*?vacation: \x22badge-vacation\x22,[\s\S]*?other: \x22badge-other-leave\x22/);
+  assert.match(app, /SICK_LEAVE: \x22badge-danger\x22,[\s\S]*?PERSONAL_LEAVE: \x22badge-progress\x22,[\s\S]*?VACATION: \x22badge-vacation\x22,[\s\S]*?OTHER_LEAVE: \x22badge-other-leave\x22/);
+  assert.match(styles, /\.badge-other-leave\s*\{[^}]*color:\s*#0f6674;[^}]*background:\s*#dff4f6;/);
+});
+
+console.log(`PASS ${checks.length} regression groups`);
+for (const name of checks) console.log(`  - ${name}`);

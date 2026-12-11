@@ -508,7 +508,12 @@ function showView(viewName, { updateHash = true } = {}) {
   if (els.pageDescription) els.pageDescription.textContent = VIEW_DESCRIPTIONS[viewName] || "ระบบบริหารข้อมูลพนักงานแบบรวมศูนย์";
   document.querySelectorAll(".view").forEach((view) => view.classList.remove("active"));
   document.getElementById(`${viewName}View`)?.classList.add("active");
-  document.querySelectorAll("[data-view]").forEach((button) => button.classList.toggle("active", button.dataset.view === viewName));
+  document.querySelectorAll("[data-view]").forEach((button) => {
+    const active = button.dataset.view === viewName;
+    button.classList.toggle("active", active);
+    if (active) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  });
   if (updateHash && window.location.hash !== '#' + viewName) {
     window.history.pushState({ view: viewName }, '', '#' + viewName);
   }
