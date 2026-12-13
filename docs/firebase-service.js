@@ -1892,6 +1892,48 @@
   }
 
 
+  async function loadCompensationSnapshot(throughMonth) {
+    assertReady();
+    const { year, month } = parseYearMonth(throughMonth);
+    const months = Array.from({ length: month }, (_, index) => year + "-" + String(index + 1).padStart(2, "0"));
+    const read = async (name, map, ...constraints) => {
+      const collection = firestoreApi.collection(db, name);
+      const source = constraints.length ? firestoreApi.query(collection, ...constraints) : collection;
+      const snapshot = await firestoreApi.getDocsFromServer(source);
+      return snapshot.docs.map((row) => map(row));
+    };
+    const readClosures = () => read("monthClosures", monthClosureFromSnapshot, firestoreApi.where("year", "==", year));
+    try {
+      const closures = await readClosures();
+      const finalized = new Set(closures.filter((row) => row.status === "FINALIZED").map((row) => row.yearMonth));
+      const openMonths = months.filter((key) => !finalized.has(key));
+      const readOpenMonths = (name, map) => openMonths.length
+        ? read(name, map, firestoreApi.where("yearMonth", "in", openMonths))
+        : Promise.resolve([]);
+      const [employees, evaluations, attendance, entries, overrides] = await Promise.all([
+        read("employees", employeeFromSnapshot),
+        read("evaluations", performanceEvaluationFromSnapshot, firestoreApi.where("year", "==", year + 543)),
+        readOpenMonths("attendanceMonthly", attendanceFromSnapshot),
+        readOpenMonths("dailyPerformanceEntries", monthlyEntryFromSnapshot),
+        readOpenMonths("monthlyPerformanceOverrides", monthlyOverrideFromSnapshot),
+      ]);
+      const confirmedClosures = new Map((await readClosures()).map((row) => [row.yearMonth, row]));
+      const initialClosures = new Map(closures.map((row) => [row.yearMonth, row]));
+      if (months.some((key) => initialClosures.get(key)?.version !== confirmedClosures.get(key)?.version
+        || initialClosures.get(key)?.status !== confirmedClosures.get(key)?.status)) {
+        throw new Error("สถานะรอบเดือนเปลี่ยนระหว่างโหลดข้อมูล กรุณากดดูตัวอย่างใหม่");
+      }
+      return {
+        months, closures, evaluations, attendance, entries, overrides,
+        employees: employees.filter((row) => row.fullName)
+          .sort((a, b) => (a.sortOrder - b.sortOrder) || a.fullName.localeCompare(b.fullName, "th")),
+        fetchedAt: new Date().toISOString(),
+      };
+    } catch (error) {
+      throw friendlyError(error, "โหลดข้อมูลประเมินเงินเดือนและโบนัสไม่สำเร็จ");
+    }
+  }
+
   function productionReleaseFromSnapshot(snapshot) {
     if (!snapshot?.exists()) return null;
     const row = snapshot.data();
@@ -2472,6 +2514,7 @@
     loadWorkdaySettings,
     loadWorkdaySnapshot,
     loadAnnualSnapshot,
+    loadCompensationSnapshot,
     saveEmployee: (input) => runWriteOnce(`saveEmployee:${input?.id || normalizeName(input?.fullName || "new")}`, () => saveEmployee(input)),
     saveServiceIncentive: (input) => runWriteOnce(`saveServiceIncentive:${input?.employeeId || ""}:${input?.yearMonth || ""}`, () => saveServiceIncentive(input)),
     deleteServiceIncentive: (documentId) => runWriteOnce(`deleteServiceIncentive:${documentId}`, () => deleteServiceIncentive(documentId)),

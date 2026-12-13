@@ -174,6 +174,7 @@ const state = {
   annualData: null,
   annualDataKey: "",
   annualLoading: false,
+  compensation: { month: 0, request: null, preview: null, error: "" },
   auditLogs: [],
   auditLoaded: false,
   auditLoading: false,
@@ -1111,6 +1112,174 @@ function annualSelectedEmployeePanel(summary) {
   </article>`;
 }
 
+
+const COMPENSATION_SCORE_STATUS = Object.freeze({
+  FINALIZED: { label: "รับรองแล้ว", badge: "badge-ready" },
+  PRELIMINARY: { label: "คะแนนเบื้องต้น", badge: "badge-warning" },
+  INCOMPLETE: { label: "ข้อมูลไม่ครบ", badge: "badge-planned" },
+});
+
+function compensationPeriod() {
+  const [currentYear, currentMonth] = currentYearMonth().split("-").map(Number);
+  const year = annualGregorianYear();
+  const maxMonth = year < currentYear ? 12 : year === currentYear ? currentMonth : 0;
+  const month = Math.min(state.compensation.month || maxMonth, maxMonth);
+  return { maxMonth, month, throughMonth: `${year}-${String(month).padStart(2, "0")}` };
+}
+
+function buildCompensationReport(snapshot) {
+  const validScore = (score) => Number.isInteger(score) && score >= 20 && score <= 100 && score % 5 === 0;
+  const closures = new Map(snapshot.closures.map((row) => [row.yearMonth, row.status]));
+  const rowsByEmployee = new Map();
+
+  for (const [index, yearMonth] of snapshot.months.entries()) {
+    const closureStatus = closures.get(yearMonth) || "OPEN";
+    const finalized = closureStatus === "FINALIZED";
+    const evaluations = new Map(snapshot.evaluations.filter((row) => row.month === index).map((row) => [row.employeeId, row]));
+    const attendance = new Map(snapshot.attendance.filter((row) => row.yearMonth === yearMonth).map((row) => [row.employeeId, row]));
+    const entries = snapshot.entries.filter((row) => row.yearMonth === yearMonth);
+    const overrides = snapshot.overrides.filter((row) => row.yearMonth === yearMonth);
+    const enrolled = new Set([...evaluations.keys(), ...attendance.keys(), ...entries.map((row) => row.employeeId), ...overrides.map((row) => row.employeeId)]);
+    const employees = snapshot.employees.filter((employee) =>
+      (!employee.startDate || employee.startDate.slice(0, 7) <= yearMonth) && (employee.isActive || enrolled.has(employee.id)));
+    const monthly = finalized ? [] : calculateMonthlySummaryFromData(entries, overrides, employees).rows;
+    const byEmployee = new Map(monthly.map((row) => [row.employeeId, row]));
+
+    for (const employee of employees) {
+      const evaluation = evaluations.get(employee.id);
+      let source = "Performance Summary";
+      let scores = PERFORMANCE_KPIS.map((_, kpi) => evaluation?.scores[kpi]);
+      if (!finalized) {
+        source = "Monthly Performance / Workday Insight / Performance Summary (วินัย)";
+        const monthlyRow = byEmployee.get(employee.id);
+        const employeeEntries = entries.filter((row) => row.employeeId === employee.id);
+        const worked = employeeEntries.filter((row) => monthlyStatusDefinition(row.status).countsAsWork);
+        scores = [
+          ...["C1", "C2", "C3", "C4"].map((id) => monthlyRow?.actualWorkDays > 0
+            && employeeEntries.some((row) => Number.isFinite(row.scores[id]))
+            && worked.every((row) => Number.isFinite(row.scores[id]))
+            ? monthlyRow.criteria[id].incentivePercent : null),
+          attendance.get(employee.id)?.lateScore,
+          evaluation?.scores[5],
+        ];
+      }
+      if (evaluation?.disciplinePending) scores[5] = null;
+      scores = scores.map((score) => validScore(score) ? score : null);
+      const missing = PERFORMANCE_KPIS.filter((_, kpi) => scores[kpi] === null).map((kpi) => kpi.title);
+      const result = missing.length ? null : calculatePerformanceSummary(scores);
+      const status = result ? (finalized ? "FINALIZED" : "PRELIMINARY") : "INCOMPLETE";
+      if (!rowsByEmployee.has(employee.id)) rowsByEmployee.set(employee.id, []);
+      rowsByEmployee.get(employee.id).push({ yearMonth, closureStatus, status, scores, missing, result, source });
+    }
+  }
+
+  const average = (rows) => rows.length ? rows.reduce((total, row) => total + row.result.gpa, 0) / rows.length : null;
+  const employees = snapshot.employees.filter((employee) => rowsByEmployee.has(employee.id)).map((employee) => {
+    const rows = rowsByEmployee.get(employee.id);
+    const complete = rows.filter((row) => row.result);
+    const finalized = complete.filter((row) => row.status === "FINALIZED");
+    return {
+      employee, rows,
+      finalizedCount: finalized.length, finalizedGpa: average(finalized),
+      completeCount: complete.length, combinedGpa: average(complete),
+    };
+  });
+  return { employees, fetchedAt: snapshot.fetchedAt, throughMonth: snapshot.months.at(-1) };
+}
+
+function renderCompensationPanel() {
+  const { maxMonth, month, throughMonth } = compensationPeriod();
+  const { request, preview, error } = state.compensation;
+  const loading = request?.throughMonth === throughMonth;
+  const report = preview?.throughMonth === throughMonth ? preview : null;
+  const visible = report?.employees.filter(({ employee }) => state.annualEmployeeId === "all" || employee.id === state.annualEmployeeId) || [];
+  const gpa = (value) => value === null ? "—" : formatNumber(value, 2);
+  const loadedAt = report && new Intl.DateTimeFormat("th-TH", {
+    dateStyle: "medium", timeStyle: "medium", timeZone: "Asia/Bangkok",
+  }).format(new Date(report.fetchedAt));
+  return `<article class="panel annual-no-print">
+    <div class="panel-head"><div><h2>ข้อมูลประเมินเงินเดือนและโบนัส</h2><p>รวมผลที่รับรองแล้วและคะแนนเบื้องต้นจากข้อมูลที่บันทึกล่าสุด</p></div></div>
+    <div class="toolbar">
+      <div class="field compact-field"><label for="compensationThroughMonth">สรุปตั้งแต่มกราคมถึง</label>
+        <select id="compensationThroughMonth" ${maxMonth ? "" : "disabled"}>
+          ${maxMonth ? PERFORMANCE_MONTHS.slice(0, maxMonth).map((label, index) => `<option value="${index + 1}" ${month === index + 1 ? "selected" : ""}>${label}</option>`).join("") : '<option>ยังไม่มีเดือนในปีที่เลือก</option>'}
+        </select>
+      </div>
+      <button id="previewCompensationButton" class="button button-secondary" type="button" ${!maxMonth || loading ? "disabled" : ""}><i data-lucide="refresh-cw"></i>${loading ? "กำลังโหลดข้อมูลล่าสุด…" : "ดูตัวอย่างข้อมูลล่าสุด"}</button>
+      <button id="downloadCompensationButton" class="button button-primary" type="button" ${!visible.length || loading ? "disabled" : ""}><i data-lucide="file-down"></i>ดาวน์โหลด CSV</button>
+    </div>
+    <div role="status" aria-live="polite">
+      ${error ? `<p>${escapeHtml(error)}</p>` : ""}
+      ${report ? `<p>ดึงข้อมูล ${escapeHtml(loadedAt)} เวลาไทย · ${visible.length} คน · ไม่นับเดือนที่ข้อมูลไม่ครบในค่าเฉลี่ย</p>` : ""}
+    </div>
+    ${report && !visible.length ? '<div class="empty-state"><p>ไม่พบพนักงานตามตัวกรองที่เลือก</p></div>' : ""}
+    ${visible.length ? `<div class="table-wrap"><table>
+      <thead><tr><th>พนักงาน</th><th>GPA รับรองแล้ว</th><th>เดือนที่รับรองและมีคะแนนครบ</th><th>GPA รวมคะแนนเบื้องต้น</th><th>เดือนที่มีคะแนนครบทั้งหมด</th></tr></thead>
+      <tbody>${visible.map(({ employee, finalizedGpa, finalizedCount, combinedGpa, completeCount }) => `<tr>
+        <td><strong>${escapeHtml(employee.fullName)}</strong><br><small>${escapeHtml(employee.employeeCode)}</small></td>
+        <td>${gpa(finalizedGpa)}</td><td>${finalizedCount}</td><td>${gpa(combinedGpa)}</td><td>${completeCount}</td>
+      </tr>`).join("")}</tbody>
+    </table></div>
+    <details>
+      <summary>ดูสถานะและคะแนนรายเดือน</summary>
+      <div class="table-wrap"><table>
+        <thead><tr><th>พนักงาน</th><th>เดือน (ค.ศ.)</th><th>สถานะรอบ</th><th>สถานะคะแนน</th><th>GPA</th>${PERFORMANCE_KPIS.map((kpi) => `<th>${escapeHtml(kpi.title)}</th>`).join("")}<th>หัวข้อที่ข้อมูลไม่ครบ</th></tr></thead>
+        <tbody>${visible.flatMap(({ employee, rows }) => rows.map((row) => {
+          const status = COMPENSATION_SCORE_STATUS[row.status];
+          return `<tr><td>${escapeHtml(employee.employeeCode)} · ${escapeHtml(employee.fullName)}</td><td>${row.yearMonth}</td>
+            <td>${annualClosureBadge(row.closureStatus)}</td><td><span class="badge ${status.badge}">${status.label}</span></td>
+            <td>${gpa(row.result?.gpa ?? null)}</td>${row.scores.map((score) => `<td>${score ?? "—"}</td>`).join("")}<td>${escapeHtml(row.missing.join(" / ")) || "—"}</td></tr>`;
+        })).join("")}</tbody>
+      </table></div>
+    </details>` : ""}
+  </article>`;
+}
+
+async function previewCompensationReport() {
+  const { month, throughMonth } = compensationPeriod();
+  if (!month || state.profile?.role !== "admin" || state.compensation.request?.throughMonth === throughMonth) return;
+  const request = { throughMonth };
+  state.compensation = { ...state.compensation, request, preview: null, error: "" };
+  renderAnnualReport();
+  try {
+    const snapshot = await window.EmployeeHubDatabase.loadCompensationSnapshot(throughMonth);
+    if (state.compensation.request === request) state.compensation.preview = buildCompensationReport(snapshot);
+  } catch (error) {
+    if (state.compensation.request === request) {
+      state.compensation.error = error.message || "โหลดข้อมูลไม่สำเร็จ กรุณาลองอีกครั้ง";
+    }
+  } finally {
+    if (state.compensation.request === request) {
+      state.compensation.request = null;
+      if (state.currentView === "annual") renderAnnualReport();
+    }
+  }
+}
+
+function exportCompensationCsv() {
+  const { preview, request } = state.compensation;
+  if (state.profile?.role !== "admin" || !preview || request || preview.throughMonth !== compensationPeriod().throughMonth) return;
+  const number = (value) => value === null || value === undefined ? "" : Number(value.toFixed(2));
+  const rows = [[
+    "รหัสพนักงาน", "ชื่อพนักงาน", "เดือน (ค.ศ.)", "สถานะรอบ", "สถานะคะแนน",
+    ...PERFORMANCE_KPIS.map((kpi) => kpi.title),
+    "GPA เดือน", "คะแนนเดือน (%)", "หัวข้อที่ข้อมูลไม่ครบ", "แหล่งคะแนน",
+    "GPA เฉลี่ยรับรองแล้ว", "จำนวนเดือนรับรองที่มีคะแนนครบ", "GPA เฉลี่ยรวมคะแนนเบื้องต้น", "จำนวนเดือนที่มีคะแนนครบทั้งหมด",
+    "สรุปถึงเดือน (ค.ศ.)", "เวลาดึงข้อมูล (UTC)",
+  ]];
+  const eligible = preview.employees.filter(({ employee }) => state.annualEmployeeId === "all" || employee.id === state.annualEmployeeId);
+  for (const summary of eligible) {
+    for (const row of summary.rows) rows.push([
+      summary.employee.employeeCode.trim(), summary.employee.fullName.trim(), row.yearMonth, row.closureStatus,
+      COMPENSATION_SCORE_STATUS[row.status].label, ...row.scores,
+      number(row.result?.gpa), number(row.result?.percentage), row.missing.join(" / "), row.source,
+      number(summary.finalizedGpa), summary.finalizedCount, number(summary.combinedGpa), summary.completeCount,
+      preview.throughMonth, preview.fetchedAt,
+    ]);
+  }
+  if (rows.length > 1) downloadCsv(rows, `compensation-review-${preview.throughMonth}.csv`);
+}
+
 function renderAnnualReport() {
   const summary = annualReportSummary();
   const firstLoading = state.annualLoading && !summary;
@@ -1127,6 +1296,7 @@ function renderAnnualReport() {
         <div class="annual-toolbar annual-no-print"><div class="field compact-field"><label for="annualYearPicker">ปีรายงาน (ค.ศ.)</label><select id="annualYearPicker">${annualYearOptions()}</select></div><div class="field compact-field annual-employee-filter"><label for="annualEmployeePicker">พนักงาน</label><select id="annualEmployeePicker">${annualEmployeeOptions()}</select></div><div class="panel-actions"><button id="refreshAnnualButton" class="button button-secondary" type="button"><i data-lucide="refresh-cw"></i>ตรวจใหม่</button><button id="exportAnnualButton" class="button button-primary" type="button" ${summary ? "" : "disabled"}><i data-lucide="file-down"></i>Export CSV</button><button id="printAnnualButton" class="button button-ghost" type="button" ${summary ? "" : "disabled"}><i data-lucide="printer"></i>พิมพ์</button></div></div>
         ${legacy ? `<div class="notice notice-info"><i data-lucide="archive"></i><div><strong>ข้อมูล Performance ปี 2568</strong><br>ใช้คะแนนเฉลี่ยรายปีจากไฟล์ต้นฉบับ ส่วนข้อมูล Incentive, เวลา และวันลาแสดงตามรายการที่มีอยู่ใน Firebase</div></div>` : ""}
       </article>
+      ${state.profile?.role === "admin" ? renderCompensationPanel() : ""}
       ${summary ? `<div class="kpi-grid annual-kpi-grid">
         <article class="kpi-card"><div class="kpi-head"><span>GPA เฉลี่ยทั้งปี</span><span class="kpi-icon"><i data-lucide="gauge"></i></span></div><div class="kpi-value">${Number.isFinite(summary.averageGpa) ? formatNumber(summary.averageGpa, 2) : "-"}</div><div class="kpi-note">มีผลประเมิน ${summary.scoredEmployees}/${summary.totalEmployees} คน</div></article>
         <article class="kpi-card"><div class="kpi-head"><span>Service Incentive รวม</span><span class="kpi-icon"><i data-lucide="badge-dollar-sign"></i></span></div><div class="kpi-value ${summary.totalIncentive < 0 ? "negative" : ""}">${formatMoney(summary.totalIncentive)}</div><div class="kpi-note">รวมทุกองค์ประกอบตลอดปี</div></article>
@@ -1144,6 +1314,7 @@ function renderAnnualReport() {
 
   document.getElementById("annualYearPicker")?.addEventListener("change", (event) => {
     state.annualYear = Number(event.target.value);
+    state.compensation = { month: 0, request: null, preview: null, error: "" };
     state.annualData = null;
     state.annualDataKey = "";
     void refreshAnnualData({ force: true });
@@ -1153,6 +1324,12 @@ function renderAnnualReport() {
     renderAnnualReport();
   });
   document.getElementById("refreshAnnualButton")?.addEventListener("click", () => refreshAnnualData({ force: true }));
+  document.getElementById("compensationThroughMonth")?.addEventListener("change", (event) => {
+    state.compensation = { month: Number(event.target.value), request: null, preview: null, error: "" };
+    renderAnnualReport();
+  });
+  document.getElementById("previewCompensationButton")?.addEventListener("click", previewCompensationReport);
+  document.getElementById("downloadCompensationButton")?.addEventListener("click", exportCompensationCsv);
   document.getElementById("exportAnnualButton")?.addEventListener("click", exportAnnualReportCsv);
   document.getElementById("printAnnualButton")?.addEventListener("click", () => window.print());
   els.annualView.querySelectorAll(".annual-open-employee").forEach((button) => button.addEventListener("click", () => {
@@ -4836,6 +5013,7 @@ function bindGlobalEvents() {
     try {
       await window.EmployeeHubDatabase.signOut();
       state.user = null; state.profile = null;
+      state.compensation = { month: 0, request: null, preview: null, error: "" };
       setVisibleApp(false);
       showAuthMessage("ออกจากระบบแล้ว");
     } catch (error) { showToast(error.message, "error"); }
