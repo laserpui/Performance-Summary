@@ -1197,7 +1197,7 @@ function renderCompensationPanel() {
   const loadedAt = report && new Intl.DateTimeFormat("th-TH", {
     dateStyle: "medium", timeStyle: "medium", timeZone: "Asia/Bangkok",
   }).format(new Date(report.fetchedAt));
-  return `<article class="panel annual-no-print">
+  return `<article id="annualCompensationPanel" class="panel annual-no-print">
     <div class="panel-head"><div><h2>ข้อมูลประเมินเงินเดือนและโบนัส</h2><p>รวมผลที่รับรองแล้วและคะแนนเบื้องต้นจากข้อมูลที่บันทึกล่าสุด</p></div></div>
     <div class="toolbar">
       <div class="field compact-field"><label for="compensationThroughMonth">สรุปตั้งแต่มกราคมถึง</label>
@@ -1293,7 +1293,13 @@ function renderAnnualReport() {
     <div class="page-grid annual-report-page">
       <article class="panel annual-hero">
         <div class="panel-head"><div><p class="eyebrow">ANNUAL PEOPLE REPORT</p><h2>รายงานประจำปี</h2><p>สรุป Performance, Service Incentive, เวลาสาย วันลา และสถานะรับรองรอบตลอดทั้งปี</p></div><span class="badge badge-ready">Phase 8</span></div>
-        <div class="annual-toolbar annual-no-print"><div class="field compact-field"><label for="annualYearPicker">ปีรายงาน (ค.ศ.)</label><select id="annualYearPicker">${annualYearOptions()}</select></div><div class="field compact-field annual-employee-filter"><label for="annualEmployeePicker">พนักงาน</label><select id="annualEmployeePicker">${annualEmployeeOptions()}</select></div><div class="panel-actions"><button id="refreshAnnualButton" class="button button-secondary" type="button"><i data-lucide="refresh-cw"></i>ตรวจใหม่</button><button id="exportAnnualButton" class="button button-primary" type="button" ${summary ? "" : "disabled"}><i data-lucide="file-down"></i>Export CSV</button><button id="printAnnualButton" class="button button-ghost" type="button" ${summary ? "" : "disabled"}><i data-lucide="printer"></i>พิมพ์</button></div></div>
+        <div class="annual-toolbar annual-no-print"><div class="field compact-field"><label for="annualYearPicker">ปีรายงาน (ค.ศ.)</label><select id="annualYearPicker">${annualYearOptions()}</select></div><div class="field compact-field annual-employee-filter"><label for="annualEmployeePicker">พนักงาน</label><select id="annualEmployeePicker">${annualEmployeeOptions()}</select></div><div class="panel-actions"><button id="refreshAnnualButton" class="button button-secondary" type="button"><i data-lucide="refresh-cw"></i>ตรวจใหม่</button><details id="annualExportOptions" class="annual-export-options">
+  <summary class="button button-primary"><i data-lucide="file-down"></i>Export CSV<i data-lucide="chevron-down"></i></summary>
+  <div class="annual-export-choices">
+    <button id="exportAnnualButton" class="button button-ghost" type="button" ${summary ? "" : "disabled"}>รายงานประจำปี (CSV)</button>
+    ${state.profile?.role === "admin" ? '<button id="openAnnualCompensation" class="button button-ghost" type="button" aria-controls="annualCompensationPanel">ข้อมูลประเมินเงินเดือนและโบนัส</button>' : ""}
+  </div>
+</details><button id="printAnnualButton" class="button button-ghost" type="button" ${summary ? "" : "disabled"}><i data-lucide="printer"></i>พิมพ์</button></div></div>
         ${legacy ? `<div class="notice notice-info"><i data-lucide="archive"></i><div><strong>ข้อมูล Performance ปี 2568</strong><br>ใช้คะแนนเฉลี่ยรายปีจากไฟล์ต้นฉบับ ส่วนข้อมูล Incentive, เวลา และวันลาแสดงตามรายการที่มีอยู่ใน Firebase</div></div>` : ""}
       </article>
       ${state.profile?.role === "admin" ? renderCompensationPanel() : ""}
@@ -1330,7 +1336,25 @@ function renderAnnualReport() {
   });
   document.getElementById("previewCompensationButton")?.addEventListener("click", previewCompensationReport);
   document.getElementById("downloadCompensationButton")?.addEventListener("click", exportCompensationCsv);
-  document.getElementById("exportAnnualButton")?.addEventListener("click", exportAnnualReportCsv);
+  const exportOptions = document.getElementById("annualExportOptions");
+  exportOptions?.addEventListener("focusout", (event) => {
+    if (!exportOptions.contains(event.relatedTarget)) exportOptions.open = false;
+  });
+  exportOptions?.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !exportOptions.open) return;
+    exportOptions.open = false;
+    exportOptions.querySelector("summary").focus();
+  });
+  document.getElementById("exportAnnualButton")?.addEventListener("click", () => {
+    exportOptions.open = false;
+    exportOptions.querySelector("summary").focus();
+    exportAnnualReportCsv();
+  });
+  document.getElementById("openAnnualCompensation")?.addEventListener("click", () => {
+    exportOptions.open = false;
+    document.getElementById("annualCompensationPanel")?.scrollIntoView({ block: "start" });
+    document.getElementById("compensationThroughMonth")?.focus({ preventScroll: true });
+  });
   document.getElementById("printAnnualButton")?.addEventListener("click", () => window.print());
   els.annualView.querySelectorAll(".annual-open-employee").forEach((button) => button.addEventListener("click", () => {
     state.annualEmployeeId = button.dataset.employeeId || "all";
