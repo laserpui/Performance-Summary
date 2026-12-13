@@ -178,6 +178,8 @@ const state = {
   annualDataKey: "",
   annualLoading: false,
   compensation: { month: 0, request: null, preview: null, error: "" },
+  pendingScoreOrigin: null,
+  pendingScoreRestore: null,
   auditLogs: [],
   auditLoaded: false,
   auditLoading: false,
@@ -505,8 +507,10 @@ function setVisibleApp(isVisible) {
   els.mobileNav.hidden = !isVisible;
 }
 
-function showView(viewName, { updateHash = true } = {}) {
+function showView(viewName, { updateHash = true, scrollToTop = true } = {}) {
   if (!VIEW_TITLES[viewName]) return;
+  if (state.pendingScoreOrigin?.source !== viewName) state.pendingScoreOrigin = null;
+  if (viewName !== "annual") state.pendingScoreRestore = null;
   state.currentView = viewName;
   els.pageTitle.textContent = VIEW_TITLES[viewName];
   if (els.pageDescription) els.pageDescription.textContent = VIEW_DESCRIPTIONS[viewName] || "ระบบบริหารข้อมูลพนักงานแบบรวมศูนย์";
@@ -534,7 +538,7 @@ function showView(viewName, { updateHash = true } = {}) {
   if (viewName === "monthly") void refreshMonthlyData();
   if (viewName === "closing") void refreshClosingData({ quiet: true });
   if (viewName === "system" && !state.systemHealth) void refreshSystemHealth({ quiet: true });
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  if (scrollToTop) window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
 async function refreshData({ quiet = false } = {}) {
@@ -1217,7 +1221,7 @@ function renderCompensationPendingScores(employees, throughMonth) {
   const pending = selectedRows.filter(({ row }) => row.missing.length);
   const sources = ["Monthly Performance", "Workday Insight", "Performance Summary"];
   if (!pending.length) return `<p class="badge badge-ready">คะแนนเดือน ${escapeHtml(throughMonth)} ครบแล้ว ${selectedRows.length} คน</p>`;
-  return `<details>
+  return `<details id="compensationPendingScores">
     <summary>ติดตามคะแนนที่รอกรอก · ${escapeHtml(throughMonth)} · ${pending.length}/${selectedRows.length} คน</summary>
     <p>เมื่อบันทึกคะแนนที่ต้นทางแล้ว กด “ดูตัวอย่างข้อมูลล่าสุด” เพื่ออัปเดตผล</p>
     <div class="table-wrap"><table>
@@ -1231,7 +1235,7 @@ function renderCompensationPendingScores(employees, throughMonth) {
         if (employee.isActive && modules.includes("Workday Insight")) shortcuts.push(["workday", "Workday Insight"]);
         if (employee.isActive && !isLegacyAnnualPerformanceYear(Number(row.yearMonth.slice(0, 4)) + 543)
           && modules.includes("Performance Summary")) shortcuts.push(["performance", "Performance Summary"]);
-        return `<tr>
+        return `<tr data-pending-employee="${escapeHtml(employee.id)}" tabindex="-1">
           <td><strong>${escapeHtml(employee.fullName)}</strong><br><small>${escapeHtml(employee.employeeCode)}</small></td>
           <td>${escapeHtml(row.missing.join(" / "))}</td><td>${escapeHtml(modules.join(" / "))}</td>
           <td>${annualClosureBadge(row.closureStatus)}</td>
@@ -1244,10 +1248,13 @@ function renderCompensationPendingScores(employees, throughMonth) {
   </details>`;
 }
 
-function openPendingScoreSource(source, employeeId, yearMonth) {
+function openPendingScoreSource(source, employeeId, yearMonth, scrollLeft = 0) {
   if (state.profile?.role !== "admin" || !/^\d{4}-(0[1-9]|1[0-2])$/.test(yearMonth)) return;
   if (!state.compensation.preview?.employees.some(({ employee }) => employee.id === employeeId && employee.isActive)) return;
   const [year, month] = yearMonth.split("-").map(Number);
+  if (source !== "workday" && (source !== "performance" || isLegacyAnnualPerformanceYear(year + 543))) return;
+  state.pendingScoreOrigin = { source, employeeId, yearMonth, employeeFilter: state.annualEmployeeId, scrollLeft };
+  state.pendingScoreRestore = null;
   if (source === "workday") {
     if (state.workdayMonth !== yearMonth) {
       state.attendanceMonthly = [];
@@ -1259,7 +1266,7 @@ function openPendingScoreSource(source, employeeId, yearMonth) {
     state.workdayTab = "attendance";
     state.attendanceEmployeeId = employeeId;
     showView("workday");
-  } else if (source === "performance" && !isLegacyAnnualPerformanceYear(year + 543)) {
+  } else {
     state.performanceYear = year + 543;
     state.performanceMonth = month - 1;
     state.performanceShortcutPeriod = yearMonth;
@@ -1268,6 +1275,43 @@ function openPendingScoreSource(source, employeeId, yearMonth) {
     state.performanceManualOverride = false;
     showView("performance");
   }
+}
+
+function renderPendingScoreReturnButton(source) {
+  if (state.pendingScoreOrigin?.source !== source) return "";
+  return `<div class="toolbar"><button class="button button-secondary" type="button" data-return-pending-scores>
+    <i data-lucide="arrow-left"></i>กลับไปติดตามคะแนนที่รอกรอก
+  </button></div>`;
+}
+
+function returnToPendingScores() {
+  const origin = state.pendingScoreOrigin;
+  if (!origin) return;
+  const [year, month] = origin.yearMonth.split("-").map(Number);
+  state.annualYear = year + 543;
+  state.annualEmployeeId = origin.employeeFilter;
+  state.compensation.month = month;
+  state.pendingScoreOrigin = null;
+  state.pendingScoreRestore = origin;
+  showView("annual", { scrollToTop: false });
+}
+
+function restorePendingScoreRow() {
+  const origin = state.pendingScoreRestore;
+  if (!origin || state.annualLoading) return;
+  window.requestAnimationFrame(() => {
+    if (state.currentView !== "annual" || state.pendingScoreRestore !== origin || state.annualLoading) return;
+    const tracker = document.getElementById("compensationPendingScores");
+    if (tracker) tracker.open = true;
+    const row = [...(tracker?.querySelectorAll("[data-pending-employee]") || [])]
+      .find((item) => item.dataset.pendingEmployee === origin.employeeId);
+    const target = row || tracker?.querySelector("summary") || document.getElementById("compensationThroughMonth");
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+    const table = row?.closest(".table-wrap");
+    if (table) table.scrollLeft = origin.scrollLeft;
+    state.pendingScoreRestore = null;
+  });
 }
 
 function renderCompensationPanel() {
@@ -1460,7 +1504,7 @@ function renderAnnualReport() {
   document.getElementById("previewCompensationButton")?.addEventListener("click", previewCompensationReport);
   els.annualView.querySelectorAll("[data-pending-source]").forEach((button) => button.addEventListener("click", () => {
     const { pendingSource, employeeId, yearMonth } = button.dataset;
-    openPendingScoreSource(pendingSource, employeeId, yearMonth);
+    openPendingScoreSource(pendingSource, employeeId, yearMonth, button.closest(".table-wrap")?.scrollLeft || 0);
   }));
   document.getElementById("downloadCompensationSummaryButton")?.addEventListener("click", exportCompensationSummaryCsv);
   document.getElementById("downloadCompensationButton")?.addEventListener("click", exportCompensationCsv);
@@ -1490,6 +1534,7 @@ function renderAnnualReport() {
     document.querySelector(".annual-employee-detail")?.scrollIntoView({ behavior: "smooth", block: "start" });
   }));
   ensureIcons();
+  restorePendingScoreRow();
 }
 
 function exportAnnualReportCsv() {
@@ -1928,6 +1973,7 @@ function renderPerformance() {
     <div class="page-grid">
       <article class="panel performance-hero">
         <div class="panel-head"><div><h2>Performance Summary</h2><p>${legacyAnnual ? "ข้อมูลปี 2568 เป็นคะแนนสรุปรายปีจากไฟล์ต้นฉบับ และเปิดดูแบบ Read-only" : "บันทึกและวิเคราะห์คะแนน KPI รายเดือนจากฐานข้อมูล Firebase เดิม"}</p></div><span class="badge badge-ready">Phase 6.2</span></div>
+        ${renderPendingScoreReturnButton("performance")}
         <div class="performance-toolbar">
           <div class="field compact-field"><label for="performanceYearPicker">ปีประเมิน (ค.ศ.)</label><select id="performanceYearPicker">${performanceYearOptions()}</select></div>
           <div class="field compact-field"><label for="performanceMonthPicker">${legacyAnnual ? "รูปแบบข้อมูล" : "เดือน"}</label><select id="performanceMonthPicker" ${legacyAnnual ? "disabled" : ""}>${legacyAnnual ? '<option value="annual">สรุปรายปี</option>' : performanceMonthOptions()}</select></div>
@@ -1945,6 +1991,7 @@ function renderPerformance() {
       ${firstLoading ? `<div class="loading-skeleton"></div>` : renderPerformanceTabContent()}
     </div>`;
 
+  els.performanceView.querySelector("[data-return-pending-scores]")?.addEventListener("click", returnToPendingScores);
   document.getElementById("performanceYearPicker")?.addEventListener("change", (event) => {
     state.performanceYear = Number(event.target.value);
     state.performanceShortcutPeriod = "";
@@ -2877,6 +2924,7 @@ function renderWorkday() {
         ${imported
           ? `<div class="notice notice-success"><i data-lucide="circle-check"></i><div>นำเข้าข้อมูลแล้ว: เวลาสาย <strong>${Number(counts.attendanceMonthly) || 0}</strong> รายการ · วันลา <strong>${Number(counts.leaveRecords) || 0}</strong> รายการ</div></div>`
           : `<div class="notice notice-warning"><i data-lucide="triangle-alert"></i><div>ไม่พบข้อมูล Workday เดิมในระบบ Production หากจำเป็นต้องกู้หรือนำเข้าข้อมูลย้อนหลัง ให้ใช้ชุด Migration Tools Archive ภายในบริษัท</div></div>`}
+        ${renderPendingScoreReturnButton("workday")}
         <div class="tab-list" role="tablist" aria-label="Workday Insight">
           ${workdayTabButton("attendance", "clock-3", "เวลาสาย")}
           ${workdayTabButton("leave", "calendar-off", "วันลา")}
@@ -2886,6 +2934,7 @@ function renderWorkday() {
       ${loadingFirstTime ? `<div class="loading-skeleton"></div>` : renderWorkdayTabContent()}
     </div>`;
 
+  els.workdayView.querySelector("[data-return-pending-scores]")?.addEventListener("click", returnToPendingScores);
   els.workdayView.querySelectorAll("[data-workday-tab]").forEach((button) => button.addEventListener("click", () => {
     state.workdayTab = button.dataset.workdayTab;
     state.leaveEditingId = "";
@@ -5185,6 +5234,8 @@ function bindGlobalEvents() {
       await window.EmployeeHubDatabase.signOut();
       state.user = null; state.profile = null;
       state.performanceShortcutPeriod = "";
+      state.pendingScoreOrigin = null;
+      state.pendingScoreRestore = null;
       state.compensation = { month: 0, request: null, preview: null, error: "" };
       setVisibleApp(false);
       showAuthMessage("ออกจากระบบแล้ว");

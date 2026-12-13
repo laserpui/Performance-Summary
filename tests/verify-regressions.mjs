@@ -33,7 +33,7 @@ check('HTML assets are cache-busted and external icon script has integrity', () 
   assert.match(html, /styles\.css\?v=1\.0\.19/);
   assert.match(html, /firebase-config\.js\?v=2\.0\.3/);
   assert.match(html, /firebase-service\.js\?v=1\.0\.18/);
-  assert.match(html, /app\.js\?v=1\.0\.24/);
+  assert.match(html, /app\.js\?v=1\.0\.25/);
   assert.match(html, /integrity=['\x22]sha384-/);
   assert.match(html, /crossorigin=['\x22]anonymous['\x22]/);
 });
@@ -423,15 +423,27 @@ checks.push('compensation loader uses server data, reads sources for open months
 
 const shortcutVisits = [];
 const performanceLoads = [];
-const shortcut = Function("window", "visit", app + "\nshowView = visit; setSyncStatus = () => {}; return { state, openPendingScoreSource, refreshPerformanceData };")({
+const trackerActions = [];
+const trackedTable = { scrollLeft: 0 };
+const trackedRow = {
+  dataset: { pendingEmployee: "employee-1" },
+  focus: (options) => trackerActions.push(["focus", options]),
+  scrollIntoView: (options) => trackerActions.push(["scroll", options]),
+  closest: () => trackedTable,
+};
+const tracker = { open: false, querySelectorAll: () => [trackedRow] };
+const shortcut = Function("window", "visit", "document", app + "\nshowView = visit; setSyncStatus = () => {}; return { state, openPendingScoreSource, refreshPerformanceData, renderPendingScoreReturnButton, returnToPendingScores, restorePendingScoreRow };")({
   addEventListener() {},
+  requestAnimationFrame: (callback) => callback(),
   EmployeeHubDatabase: {
     async loadPerformanceSnapshot(year) {
       performanceLoads.push(year);
       return { settings: { activeYear: year }, evaluations: [{ month: 10 }] };
     },
   },
-}, (view) => shortcutVisits.push(view));
+}, (view, options) => shortcutVisits.push([view, options]), {
+  getElementById: (id) => id === "compensationPendingScores" ? tracker : null,
+});
 shortcut.state.user = { uid: "admin" };
 shortcut.state.profile = { role: "admin" };
 shortcut.state.compensation.preview = { employees: [{ employee: { id: "employee-1", isActive: true } }] };
@@ -445,8 +457,33 @@ assert.deepEqual([shortcut.state.performanceYear, shortcut.state.performanceMont
   [2569, 11, "entry", "employee-1"], "December must stay selected even when only November has an evaluation");
 assert.equal(shortcut.state.performanceManualOverride, false);
 shortcut.openPendingScoreSource("workday", "unlisted", "2026-12");
-assert.deepEqual(shortcutVisits, ["workday", "performance"]);
+assert.deepEqual(shortcutVisits, [["workday", undefined], ["performance", undefined]]);
 checks.push("pending-score shortcuts select the employee and requested month without writes");
+
+for (const source of ["workday", "performance"]) {
+  shortcut.state.annualEmployeeId = "employee-1";
+  shortcut.openPendingScoreSource(source, "employee-1", "2026-12", 157);
+  assert.match(shortcut.renderPendingScoreReturnButton(source), /กลับไปติดตามคะแนนที่รอกรอก/);
+  assert.equal(shortcut.renderPendingScoreReturnButton(source === "workday" ? "performance" : "workday"), "");
+  shortcut.state.annualEmployeeId = "all";
+  shortcut.state.annualYear = 2568;
+  shortcut.state.compensation.month = 1;
+  shortcut.returnToPendingScores();
+  assert.deepEqual(shortcutVisits.at(-1), ["annual", { scrollToTop: false }]);
+  assert.deepEqual([shortcut.state.annualYear, shortcut.state.compensation.month, shortcut.state.annualEmployeeId], [2569, 12, "employee-1"]);
+  shortcut.state.currentView = "annual";
+  shortcut.state.annualLoading = true;
+  shortcut.restorePendingScoreRow();
+  assert.equal(tracker.open, false, "wait for the annual report to finish rendering");
+  shortcut.state.annualLoading = false;
+  shortcut.restorePendingScoreRow();
+  assert.equal(tracker.open, true);
+  assert.equal(trackedTable.scrollLeft, 157);
+  assert.deepEqual(trackerActions.slice(-2), [["focus", { preventScroll: true }], ["scroll", { block: "center", inline: "nearest", behavior: "instant" }]]);
+  assert.equal(shortcut.state.pendingScoreRestore, null);
+  tracker.open = false;
+}
+checks.push("both pending-score return buttons restore the period, employee filter and visible row");
 
 console.log(`PASS ${checks.length} regression groups`);
 for (const name of checks) console.log(`  - ${name}`);
