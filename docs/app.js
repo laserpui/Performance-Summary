@@ -1213,7 +1213,7 @@ function buildCompensationReport(snapshot) {
   return { employees, fetchedAt: snapshot.fetchedAt, throughMonth: snapshot.months.at(-1) };
 }
 
-function renderCompensationPendingScores(employees, throughMonth) {
+function renderCompensationPendingScores(employees, throughMonth, loading) {
   const selectedRows = employees.flatMap(({ employee, rows }) => rows
     .filter((row) => row.yearMonth === throughMonth)
     .map((row) => ({ employee, row })));
@@ -1239,7 +1239,7 @@ function renderCompensationPendingScores(employees, throughMonth) {
           <td><strong>${escapeHtml(employee.fullName)}</strong><br><small>${escapeHtml(employee.employeeCode)}</small></td>
           <td>${escapeHtml(row.missing.join(" / "))}</td><td>${escapeHtml(modules.join(" / "))}</td>
           <td>${annualClosureBadge(row.closureStatus)}</td>
-          <td><div class="actions-cell">${shortcuts.map(([source, label]) => `<button class="button button-ghost button-small" type="button"
+          <td><div class="actions-cell">${shortcuts.map(([source, label]) => `<button class="button button-ghost button-small" type="button" ${loading ? "disabled" : ""}
             data-pending-source="${source}" data-employee-id="${escapeHtml(employee.id)}" data-year-month="${escapeHtml(row.yearMonth)}"
             aria-label="เปิด ${label} สำหรับ ${escapeHtml(employee.fullName)} · ${escapeHtml(row.yearMonth)}">${label}</button>`).join("") || "—"}</div></td>
         </tr>`;
@@ -1294,21 +1294,26 @@ function returnToPendingScores() {
   state.pendingScoreOrigin = null;
   state.pendingScoreRestore = origin;
   showView("annual", { scrollToTop: false });
+  return previewCompensationReport({ keepPreview: true });
 }
 
 function restorePendingScoreRow() {
   const origin = state.pendingScoreRestore;
-  if (!origin || state.annualLoading) return;
+  if (!origin || state.annualLoading || state.compensation.request) return;
   window.requestAnimationFrame(() => {
-    if (state.currentView !== "annual" || state.pendingScoreRestore !== origin || state.annualLoading) return;
+    if (state.currentView !== "annual" || state.pendingScoreRestore !== origin || state.annualLoading || state.compensation.request) return;
     const tracker = document.getElementById("compensationPendingScores");
-    if (tracker) tracker.open = true;
-    const row = [...(tracker?.querySelectorAll("[data-pending-employee]") || [])]
+    const pendingRow = [...(tracker?.querySelectorAll("[data-pending-employee]") || [])]
       .find((item) => item.dataset.pendingEmployee === origin.employeeId);
-    const target = row || tracker?.querySelector("summary") || document.getElementById("compensationThroughMonth");
+    const details = document.getElementById("compensationMonthlyDetails");
+    const monthlyRow = pendingRow ? null : [...(details?.querySelectorAll("[data-compensation-employee]") || [])]
+      .find((item) => item.dataset.compensationEmployee === origin.employeeId && item.dataset.compensationMonth === origin.yearMonth);
+    if (monthlyRow) details.open = true;
+    else if (tracker) tracker.open = true;
+    const target = pendingRow || monthlyRow || tracker?.querySelector("summary") || document.getElementById("compensationThroughMonth");
     target?.focus({ preventScroll: true });
     target?.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
-    const table = row?.closest(".table-wrap");
+    const table = pendingRow?.closest(".table-wrap");
     if (table) table.scrollLeft = origin.scrollLeft;
     state.pendingScoreRestore = null;
   });
@@ -1336,7 +1341,7 @@ function renderCompensationPanel() {
       <button id="downloadCompensationSummaryButton" class="button button-primary" type="button" ${!visible.length || loading ? "disabled" : ""}><i data-lucide="file-down"></i>ดาวน์โหลดสรุปรายคน (CSV)</button>
     </div>
     <div role="status" aria-live="polite">
-      ${error ? `<p>${escapeHtml(error)}</p>` : ""}
+      ${error ? `<p>${escapeHtml(error)}${report ? " · แสดงข้อมูลจากการโหลดครั้งก่อน" : ""}</p>` : ""}
       ${report ? `<p>ดึงข้อมูล ${escapeHtml(loadedAt)} เวลาไทย · ${visible.length} คน · ไม่นับเดือนที่คะแนนไม่ครบใน GPA · วันลานับตามเดือนที่เริ่มลา</p>` : ""}
     </div>
     ${report && !visible.length ? '<div class="empty-state"><p>ไม่พบพนักงานตามตัวกรองที่เลือก</p></div>' : ""}
@@ -1352,15 +1357,16 @@ function renderCompensationPanel() {
         <td class="money">${formatNumber(leaveDays, 2)}</td>
       </tr>`).join("")}</tbody>
     </table></div>
-    ${renderCompensationPendingScores(visible, throughMonth)}
-    <details>
+    ${renderCompensationPendingScores(visible, throughMonth, loading)}
+    <details id="compensationMonthlyDetails">
       <summary>ดูสถานะและคะแนนรายเดือน</summary>
-      <div class="toolbar"><button id="downloadCompensationButton" class="button button-secondary" type="button"><i data-lucide="file-down"></i>ดาวน์โหลดรายละเอียดรายเดือน (CSV)</button></div>
+      <div class="toolbar"><button id="downloadCompensationButton" class="button button-secondary" type="button" ${loading ? "disabled" : ""}><i data-lucide="file-down"></i>ดาวน์โหลดรายละเอียดรายเดือน (CSV)</button></div>
       <div class="table-wrap"><table>
         <thead><tr><th>พนักงาน</th><th>เดือน (ค.ศ.)</th><th>สถานะรอบ</th><th>สถานะคะแนน</th><th>GPA</th>${PERFORMANCE_KPIS.map((kpi) => `<th>${escapeHtml(kpi.title)}</th>`).join("")}<th>หัวข้อที่ข้อมูลไม่ครบ</th></tr></thead>
         <tbody>${visible.flatMap(({ employee, rows }) => rows.map((row) => {
           const status = COMPENSATION_SCORE_STATUS[row.status];
-          return `<tr><td>${escapeHtml(employee.employeeCode)} · ${escapeHtml(employee.fullName)}</td><td>${row.yearMonth}</td>
+          return `<tr data-compensation-employee="${escapeHtml(employee.id)}" data-compensation-month="${escapeHtml(row.yearMonth)}" tabindex="-1">
+            <td>${escapeHtml(employee.employeeCode)} · ${escapeHtml(employee.fullName)}</td><td>${row.yearMonth}</td>
             <td>${annualClosureBadge(row.closureStatus)}</td><td><span class="badge ${status.badge}">${status.label}</span></td>
             <td>${gpa(row.result?.gpa ?? null)}</td>${row.scores.map((score) => `<td>${score ?? "—"}</td>`).join("")}<td>${escapeHtml(row.missing.join(" / ")) || "—"}</td></tr>`;
         })).join("")}</tbody>
@@ -1369,11 +1375,12 @@ function renderCompensationPanel() {
   </article>`;
 }
 
-async function previewCompensationReport() {
+async function previewCompensationReport({ keepPreview = false } = {}) {
   const { month, throughMonth } = compensationPeriod();
   if (!month || state.profile?.role !== "admin" || state.compensation.request?.throughMonth === throughMonth) return;
   const request = { throughMonth };
-  state.compensation = { ...state.compensation, request, preview: null, error: "" };
+  const preview = keepPreview && state.compensation.preview?.throughMonth === throughMonth ? state.compensation.preview : null;
+  state.compensation = { ...state.compensation, request, preview, error: "" };
   renderAnnualReport();
   try {
     const snapshot = await window.EmployeeHubDatabase.loadCompensationSnapshot(throughMonth);
@@ -1501,7 +1508,7 @@ function renderAnnualReport() {
     state.compensation = { month: Number(event.target.value), request: null, preview: null, error: "" };
     renderAnnualReport();
   });
-  document.getElementById("previewCompensationButton")?.addEventListener("click", previewCompensationReport);
+  document.getElementById("previewCompensationButton")?.addEventListener("click", () => previewCompensationReport());
   els.annualView.querySelectorAll("[data-pending-source]").forEach((button) => button.addEventListener("click", () => {
     const { pendingSource, employeeId, yearMonth } = button.dataset;
     openPendingScoreSource(pendingSource, employeeId, yearMonth, button.closest(".table-wrap")?.scrollLeft || 0);

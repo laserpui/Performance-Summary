@@ -33,7 +33,7 @@ check('HTML assets are cache-busted and external icon script has integrity', () 
   assert.match(html, /styles\.css\?v=1\.0\.19/);
   assert.match(html, /firebase-config\.js\?v=2\.0\.3/);
   assert.match(html, /firebase-service\.js\?v=1\.0\.18/);
-  assert.match(html, /app\.js\?v=1\.0\.25/);
+  assert.match(html, /app\.js\?v=1\.0\.26/);
   assert.match(html, /integrity=['\x22]sha384-/);
   assert.match(html, /crossorigin=['\x22]anonymous['\x22]/);
 });
@@ -423,6 +423,8 @@ checks.push('compensation loader uses server data, reads sources for open months
 
 const shortcutVisits = [];
 const performanceLoads = [];
+const returnLoads = [];
+let pendingRead;
 const trackerActions = [];
 const trackedTable = { scrollLeft: 0 };
 const trackedRow = {
@@ -431,8 +433,22 @@ const trackedRow = {
   scrollIntoView: (options) => trackerActions.push(["scroll", options]),
   closest: () => trackedTable,
 };
-const tracker = { open: false, querySelectorAll: () => [trackedRow] };
-const shortcut = Function("window", "visit", "document", app + "\nshowView = visit; setSyncStatus = () => {}; return { state, openPendingScoreSource, refreshPerformanceData, renderPendingScoreReturnButton, returnToPendingScores, restorePendingScoreRow };")({
+let pendingRowsInView = [trackedRow];
+const tracker = { open: false, querySelectorAll: () => pendingRowsInView };
+const monthlyRow = {
+  dataset: { compensationEmployee: "employee-1", compensationMonth: "2026-12" },
+  focus: (options) => trackerActions.push(["monthly-focus", options]),
+  scrollIntoView: (options) => trackerActions.push(["monthly-scroll", options]),
+};
+const monthlyDetails = { open: false, querySelectorAll: () => [monthlyRow] };
+const latestReturnSnapshot = {
+  months: Array.from({ length: 12 }, (_, index) => "2026-" + String(index + 1).padStart(2, "0")),
+  employees: [{ id: "employee-1", isActive: true, startDate: "2026-12-01", employeeCode: "EMP001", fullName: "พนักงานทดสอบ" }],
+  evaluations: [{ employeeId: "employee-1", month: 11, scores: [80, 80, 80, 80, 80, 80] }],
+  attendance: [], incentives: [], leaveRecords: [], entries: [], overrides: [], closures: [],
+  fetchedAt: "2026-12-13T05:00:00Z",
+};
+const shortcut = Function("window", "visit", "document", app + "\nshowView = visit; setSyncStatus = () => {}; renderAnnualReport = () => {}; return { state, openPendingScoreSource, refreshPerformanceData, renderPendingScoreReturnButton, returnToPendingScores, restorePendingScoreRow, renderCompensationPanel };")({
   addEventListener() {},
   requestAnimationFrame: (callback) => callback(),
   EmployeeHubDatabase: {
@@ -440,13 +456,17 @@ const shortcut = Function("window", "visit", "document", app + "\nshowView = vis
       performanceLoads.push(year);
       return { settings: { activeYear: year }, evaluations: [{ month: 10 }] };
     },
+    loadCompensationSnapshot(period) {
+      returnLoads.push(period);
+      return new Promise((resolve, reject) => { pendingRead = { resolve, reject }; });
+    },
   },
 }, (view, options) => shortcutVisits.push([view, options]), {
-  getElementById: (id) => id === "compensationPendingScores" ? tracker : null,
+  getElementById: (id) => ({ compensationPendingScores: tracker, compensationMonthlyDetails: monthlyDetails })[id] || null,
 });
 shortcut.state.user = { uid: "admin" };
 shortcut.state.profile = { role: "admin" };
-shortcut.state.compensation.preview = { employees: [{ employee: { id: "employee-1", isActive: true } }] };
+shortcut.state.compensation.preview = { throughMonth: "2026-12", employees: [{ employee: { id: "employee-1", isActive: true } }] };
 shortcut.openPendingScoreSource("workday", "employee-1", "2026-12");
 assert.deepEqual([shortcut.state.workdayMonth, shortcut.state.workdayYear, shortcut.state.workdayTab, shortcut.state.attendanceEmployeeId],
   ["2026-12", 2026, "attendance", "employee-1"]);
@@ -468,10 +488,19 @@ for (const source of ["workday", "performance"]) {
   shortcut.state.annualEmployeeId = "all";
   shortcut.state.annualYear = 2568;
   shortcut.state.compensation.month = 1;
-  shortcut.returnToPendingScores();
+  const previousPreview = shortcut.state.compensation.preview;
+  const loaded = shortcut.returnToPendingScores();
+  assert.equal(returnLoads.at(-1), "2026-12");
+  assert.equal(shortcut.state.compensation.preview, previousPreview, "keep the last report while refreshing");
   assert.deepEqual(shortcutVisits.at(-1), ["annual", { scrollToTop: false }]);
   assert.deepEqual([shortcut.state.annualYear, shortcut.state.compensation.month, shortcut.state.annualEmployeeId], [2569, 12, "employee-1"]);
   shortcut.state.currentView = "annual";
+  shortcut.restorePendingScoreRow();
+  assert.equal(tracker.open, false, "wait for the latest scores before restoring the row");
+  pendingRead.resolve(latestReturnSnapshot);
+  await loaded;
+  assert.equal(shortcut.state.compensation.preview.fetchedAt, latestReturnSnapshot.fetchedAt);
+  assert.equal(shortcut.state.compensation.preview.employees[0].rows[0].status, "INCOMPLETE");
   shortcut.state.annualLoading = true;
   shortcut.restorePendingScoreRow();
   assert.equal(tracker.open, false, "wait for the annual report to finish rendering");
@@ -483,7 +512,32 @@ for (const source of ["workday", "performance"]) {
   assert.equal(shortcut.state.pendingScoreRestore, null);
   tracker.open = false;
 }
-checks.push("both pending-score return buttons restore the period, employee filter and visible row");
+assert.deepEqual(returnLoads, ["2026-12", "2026-12"]);
+checks.push("both return buttons refresh before restoring the period, filter and row");
+
+shortcut.openPendingScoreSource("performance", "employee-1", "2026-12");
+const completedReturn = shortcut.returnToPendingScores();
+pendingRead.resolve({ ...latestReturnSnapshot,
+  attendance: [{ employeeId: "employee-1", yearMonth: "2026-12", lateMinutes: 0, lateScore: 100 }],
+  entries: [{ employeeId: "employee-1", yearMonth: "2026-12", date: "2026-12-01", status: "WORK", scores: { C1: 2, C2: 2, C3: 2, C4: 2, C5: 2 } }],
+});
+await completedReturn;
+pendingRowsInView = [];
+shortcut.restorePendingScoreRow();
+assert.equal(shortcut.state.compensation.preview.employees[0].rows[0].status, "PRELIMINARY");
+assert.equal(tracker.open, false);
+assert.equal(monthlyDetails.open, true);
+assert.deepEqual(trackerActions.slice(-2).map(([action]) => action), ["monthly-focus", "monthly-scroll"]);
+checks.push("refreshing a completed employee restores the same employee and month in monthly details");
+
+shortcut.openPendingScoreSource("workday", "employee-1", "2026-12");
+const previous = shortcut.state.compensation.preview;
+const failed = shortcut.returnToPendingScores();
+pendingRead.reject(new Error("Network unavailable"));
+await failed;
+assert.equal(shortcut.state.compensation.preview, previous);
+assert.match(shortcut.renderCompensationPanel(), /Network unavailable · แสดงข้อมูลจากการโหลดครั้งก่อน/);
+checks.push("return refresh failures retain the prior report and label it as stale");
 
 console.log(`PASS ${checks.length} regression groups`);
 for (const name of checks) console.log(`  - ${name}`);
