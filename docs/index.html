@@ -4,19 +4,19 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="description" content="Employee Management Hub — ระบบรวมคะแนน เวลา วันลา และเงินพิเศษ" />
-  <meta name="theme-color" content="#f4f8ff" />
+  <meta name="theme-color" content="#f0f3f8" />
   <title>Employee Management Hub</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="preconnect" href="https://www.gstatic.com" crossorigin />
   <link rel="preconnect" href="https://unpkg.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=1.0.18" />
+  <link rel="stylesheet" href="./styles.css?v=1.0.19" />
   <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js" integrity="sha384-uTYyvsSSUZeaPhb5RbKlQa0zY/WpX/QHfvg2mczXyBQOpkWPEDy9lczyp+w7SKXu" crossorigin="anonymous" defer></script>
   <script src="./firebase-config.js?v=2.0.3" defer></script>
   <script src="./firebase-service.js?v=1.0.17" defer></script>
   <script src="./app.js?v=1.0.21" defer></script>
-  <script src="./ux.js?v=1.0.0" defer></script>
+  <script src="./ux.js?v=1.0.1" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#mainContent">ข้ามไปยังเนื้อหา</a>
@@ -27,7 +27,6 @@
   <section id="authGate" class="auth-gate" aria-labelledby="authTitle">
     <div class="auth-card glass-card">
       <span class="auth-mark"><i data-lucide="building-2"></i></span>
-      <p class="eyebrow">SECURE EMPLOYEE SYSTEM</p>
       <h1 id="authTitle">Employee Management Hub</h1>
       <p id="authMessage" class="auth-message" role="status">เข้าสู่ระบบเพื่อจัดการผลงาน เวลา และข้อมูลพนักงาน</p>
       <form id="loginForm" class="login-form">
@@ -55,22 +54,26 @@
     <aside class="sidebar glass-card" aria-label="เมนูหลัก">
       <a class="brand" href="#dashboard" aria-label="Employee Management Hub · ภาพรวมระบบ">
         <span class="brand-mark"><i data-lucide="building-2"></i></span>
-        <span><strong>Employee Hub</strong><small>People Operations Workspace</small></span>
+        <span><strong>Employee Hub</strong><small>ระบบจัดการข้อมูลพนักงาน</small></span>
       </a>
-      <div class="nav-section-heading"><span>OVERVIEW &amp; REPORTS</span><small>ส่วนบน</small></div>
-      <nav class="primary-nav overview-nav">
+      <div class="nav-section-heading"><span>ภาพรวมและรายงาน</span></div>
+      <nav class="primary-nav overview-nav" aria-label="ภาพรวมและรายงาน">
         <button class="nav-item active" data-view="dashboard" type="button"><span class="nav-icon"><i data-lucide="layout-dashboard"></i></span><span class="nav-copy"><strong>ภาพรวม</strong><small>ภาพรวมสถานะของทุกโมดูล</small></span><i class="nav-chevron" data-lucide="chevron-right"></i></button>
         <button class="nav-item" data-view="executive" type="button"><span class="nav-icon"><i data-lucide="chart-spline"></i></span><span class="nav-copy"><strong>Executive Dashboard</strong><small>KPI และรายการที่ต้องติดตาม</small></span><i class="nav-chevron" data-lucide="chevron-right"></i></button>
         <button class="nav-item" data-view="annual" type="button"><span class="nav-icon"><i data-lucide="calendar-range"></i></span><span class="nav-copy"><strong>รายงานประจำปี</strong><small>ผลประเมินและ Incentive ทั้งปี</small></span><i class="nav-chevron" data-lucide="chevron-right"></i></button>
       </nav>
 
-      <div class="nav-section-heading workflow-heading"><span>MONTHLY WORKFLOW</span><small>เมนูตามลำดับ</small></div>
-      <nav class="primary-nav workflow-nav">
+      <div class="nav-section-heading workflow-heading"><span>งานประจำเดือน</span></div>
+      <nav class="primary-nav workflow-nav" aria-label="งานประจำเดือน">
         <button class="nav-item" data-view="monthly" data-step="01" type="button"><span class="nav-icon"><i data-lucide="clipboard-check"></i></span><span class="nav-copy"><strong>Monthly Performance</strong><small>คะแนนและผลงานรายวัน</small></span><i class="nav-chevron" data-lucide="chevron-right"></i></button>
         <button class="nav-item" data-view="workday" data-step="02" type="button"><span class="nav-icon"><i data-lucide="calendar-clock"></i></span><span class="nav-copy"><strong>Workday Insight</strong><small>เวลาสายและวันลา</small></span><i class="nav-chevron" data-lucide="chevron-right"></i></button>
         <button class="nav-item" data-view="service" data-step="03" type="button"><span class="nav-icon"><i data-lucide="badge-dollar-sign"></i></span><span class="nav-copy"><strong>Service Incentive</strong><small>เงินพิเศษประจำเดือน</small></span><i class="nav-chevron" data-lucide="chevron-right"></i></button>
         <button class="nav-item" data-view="performance" data-step="04" type="button"><span class="nav-icon"><i data-lucide="chart-no-axes-combined"></i></span><span class="nav-copy"><strong>Performance Summary</strong><small>GPA และผลประเมิน</small></span><i class="nav-chevron" data-lucide="chevron-right"></i></button>
         <button class="nav-item" data-view="closing" data-step="05" type="button"><span class="nav-icon"><i data-lucide="calendar-check-2"></i></span><span class="nav-copy"><strong>ปิดรอบเดือน</strong><small>ตรวจ รับรอง และล็อกรอบ</small></span><i class="nav-chevron" data-lucide="chevron-right"></i></button>
+      </nav>
+
+      <div class="nav-section-heading"><span>การจัดการระบบ</span></div>
+      <nav class="primary-nav" aria-label="การจัดการระบบ">
         <button class="nav-item" data-view="employees" data-step="06" type="button"><span class="nav-icon"><i data-lucide="users-round"></i></span><span class="nav-copy"><strong>พนักงาน</strong><small>Employee Master</small></span><i class="nav-chevron" data-lucide="chevron-right"></i></button>
         <button class="nav-item" data-view="audit" data-step="07" type="button"><span class="nav-icon"><i data-lucide="history"></i></span><span class="nav-copy"><strong>ประวัติและตรวจสอบ</strong><small>Audit &amp; Change History</small></span><i class="nav-chevron" data-lucide="chevron-right"></i></button>
         <button class="nav-item" data-view="system" data-step="08" type="button"><span class="nav-icon"><i data-lucide="shield-check"></i></span><span class="nav-copy"><strong>ระบบและสำรองข้อมูล</strong><small>Health, Backup &amp; Release</small></span><i class="nav-chevron" data-lucide="chevron-right"></i></button>
@@ -86,19 +89,17 @@
           <span><strong id="accountName">ผู้ใช้งาน</strong><small id="accountRole">กำลังตรวจสอบสิทธิ์</small></span>
           <button id="logoutButton" class="icon-button" type="button" aria-label="ออกจากระบบ"><i data-lucide="log-out"></i></button>
         </div>
-        <p><span class="release-dot"></span>Production v1.0.13 · Employee Column Restore</p>
       </div>
     </aside>
 
     <main id="mainContent" class="main-content" tabindex="-1">
       <header class="topbar glass-card">
         <div class="topbar-title-group">
-          <div class="page-kicker"><span class="page-kicker-dot"></span><span>EMPLOYEE MANAGEMENT HUB</span></div>
           <h1 id="pageTitle">ภาพรวมระบบ</h1>
           <p id="pageDescription" class="page-description">ภาพรวมสถานะและข้อมูลสำคัญจากทุกโมดูล</p>
         </div>
         <div class="topbar-actions">
-          <span id="syncBadge" class="sync-badge"><span class="status-dot status-offline"></span><span>กำลังเชื่อมต่อ</span></span>
+          <span id="syncBadge" class="sync-badge" role="status"><span class="status-dot status-offline"></span><span>กำลังเชื่อมต่อ</span></span>
           <button id="refreshButton" class="icon-button refresh-button" type="button" aria-label="โหลดข้อมูลใหม่" title="โหลดข้อมูลใหม่"><i data-lucide="refresh-cw"></i></button>
         </div>
       </header>
@@ -119,7 +120,13 @@
 <button class="mobile-nav-item" data-view="monthly" type="button"><i data-lucide="clipboard-check"></i><span>รายวัน</span></button>
 <button class="mobile-nav-item" data-view="workday" type="button"><i data-lucide="calendar-clock"></i><span>เวลา/วันลา</span></button>
 <button class="mobile-nav-item" data-view="performance" type="button"><i data-lucide="chart-no-axes-combined"></i><span>ประเมิน</span></button><button id="openMobileMenu" class="mobile-nav-item" type="button" aria-haspopup="dialog" aria-controls="mobileMenu"><i data-lucide="menu"></i><span>เมนูทั้งหมด</span></button></nav>
-  <dialog id="mobileMenu" class="mobile-menu" aria-labelledby="mobileMenuTitle"><div class="mobile-menu-head"><div><p class="eyebrow">EMPLOYEE HUB</p><h2 id="mobileMenuTitle">เมนูทั้งหมด</h2></div><button id="closeMobileMenu" class="icon-button" type="button" aria-label="ปิดเมนู"><i data-lucide="x"></i></button></div><nav id="mobileMenuLinks" aria-label="ทุกโมดูล"></nav><button id="mobileLogout" class="button button-ghost" type="button"><i data-lucide="log-out"></i>ออกจากระบบ</button></dialog>
+  <dialog id="mobileMenu" class="mobile-menu" aria-labelledby="mobileMenuTitle">
+    <div class="mobile-menu-head"><h2 id="mobileMenuTitle">เมนูทั้งหมด</h2><button id="closeMobileMenu" class="icon-button" type="button" aria-label="ปิดเมนู" autofocus><i data-lucide="x"></i></button></div>
+    <div class="field mobile-menu-search"><label for="mobileMenuSearch">ค้นหาเมนู</label><input id="mobileMenuSearch" type="search" autocomplete="off" placeholder="เช่น รายงานประจำปี หรือ วันลา" /></div>
+    <div id="mobileMenuLinks"></div>
+    <p id="mobileMenuEmpty" class="empty-state" role="status" hidden>ไม่พบเมนูที่ตรงกับคำค้น</p>
+    <button id="mobileLogout" class="button button-ghost" type="button"><i data-lucide="log-out"></i>ออกจากระบบ</button>
+  </dialog>
 
   <div id="modalRoot"></div>
   <div id="toastRegion" class="toast-region" aria-live="polite" aria-atomic="true"></div>
