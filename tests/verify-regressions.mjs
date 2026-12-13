@@ -33,7 +33,7 @@ check('HTML assets are cache-busted and external icon script has integrity', () 
   assert.match(html, /styles\.css\?v=1\.0\.19/);
   assert.match(html, /firebase-config\.js\?v=2\.0\.3/);
   assert.match(html, /firebase-service\.js\?v=1\.0\.18/);
-  assert.match(html, /app\.js\?v=1\.0\.23/);
+  assert.match(html, /app\.js\?v=1\.0\.24/);
   assert.match(html, /integrity=['\x22]sha384-/);
   assert.match(html, /crossorigin=['\x22]anonymous['\x22]/);
 });
@@ -347,6 +347,9 @@ check('compensation preview and CSV keep provisional and missing months separate
   assert.deepEqual(first.leaveByType, { sick: 0.5, personal: 0, vacation: 2, other: 0 });
   assert.match(renderCompensationPanel(), /ติดตามคะแนนที่รอกรอก · 2024-03 · 2\/2 คน/);
   assert.match(renderCompensationPanel(), /Monthly Performance \/ Performance Summary/);
+  assert.match(renderCompensationPanel(), /data-pending-source="workday" data-employee-id="b" data-year-month="2024-03"/);
+  assert.match(renderCompensationPanel(), /data-pending-source="performance" data-employee-id="a" data-year-month="2024-03"/);
+  assert.doesNotMatch(renderCompensationPanel(), /data-pending-source="workday" data-employee-id="a"/);
   const ready = structuredClone(snapshot);
   ready.employees = ready.employees.slice(0, 1);
   ready.entries.find((row) => row.yearMonth === '2024-03').scores = workScore;
@@ -417,6 +420,33 @@ assert.equal(reads.find((source) => source.name === 'evaluations').constraint.va
 changeClosure = true;
 await assert.rejects(loadCompensationSnapshot('2024-02'), /สถานะรอบเดือนเปลี่ยน/);
 checks.push('compensation loader uses server data, reads sources for open months and detects a closure change');
+
+const shortcutVisits = [];
+const performanceLoads = [];
+const shortcut = Function("window", "visit", app + "\nshowView = visit; setSyncStatus = () => {}; return { state, openPendingScoreSource, refreshPerformanceData };")({
+  addEventListener() {},
+  EmployeeHubDatabase: {
+    async loadPerformanceSnapshot(year) {
+      performanceLoads.push(year);
+      return { settings: { activeYear: year }, evaluations: [{ month: 10 }] };
+    },
+  },
+}, (view) => shortcutVisits.push(view));
+shortcut.state.user = { uid: "admin" };
+shortcut.state.profile = { role: "admin" };
+shortcut.state.compensation.preview = { employees: [{ employee: { id: "employee-1", isActive: true } }] };
+shortcut.openPendingScoreSource("workday", "employee-1", "2026-12");
+assert.deepEqual([shortcut.state.workdayMonth, shortcut.state.workdayYear, shortcut.state.workdayTab, shortcut.state.attendanceEmployeeId],
+  ["2026-12", 2026, "attendance", "employee-1"]);
+shortcut.openPendingScoreSource("performance", "employee-1", "2026-12");
+await shortcut.refreshPerformanceData();
+assert.deepEqual(performanceLoads, [2569]);
+assert.deepEqual([shortcut.state.performanceYear, shortcut.state.performanceMonth, shortcut.state.performanceTab, shortcut.state.performanceEmployeeId],
+  [2569, 11, "entry", "employee-1"], "December must stay selected even when only November has an evaluation");
+assert.equal(shortcut.state.performanceManualOverride, false);
+shortcut.openPendingScoreSource("workday", "unlisted", "2026-12");
+assert.deepEqual(shortcutVisits, ["workday", "performance"]);
+checks.push("pending-score shortcuts select the employee and requested month without writes");
 
 console.log(`PASS ${checks.length} regression groups`);
 for (const name of checks) console.log(`  - ${name}`);

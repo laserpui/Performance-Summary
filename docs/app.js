@@ -120,6 +120,7 @@ const state = {
   performanceEvaluations: [],
   performanceDataKey: "",
   performanceLoading: false,
+  performanceRequest: null,
   performanceTab: "dashboard",
   performanceSyncData: null,
   performanceSyncLoading: false,
@@ -130,6 +131,7 @@ const state = {
   performanceManualOverride: false,
   performanceYear: new Date().getFullYear() + 543,
   performanceMonth: new Date().getMonth(),
+  performanceShortcutPeriod: "",
   performanceEmployeeId: "",
   performanceHistoryEmployeeId: "all",
   employee360Month: currentYearMonth(),
@@ -145,6 +147,7 @@ const state = {
   workdaySettings: null,
   workdayDataKey: "",
   workdayLoading: false,
+  workdayRequest: null,
   workdayTab: "attendance",
   workdayMonth: "",
   workdayYear: new Date().getFullYear(),
@@ -1218,20 +1221,53 @@ function renderCompensationPendingScores(employees, throughMonth) {
     <summary>ติดตามคะแนนที่รอกรอก · ${escapeHtml(throughMonth)} · ${pending.length}/${selectedRows.length} คน</summary>
     <p>เมื่อบันทึกคะแนนที่ต้นทางแล้ว กด “ดูตัวอย่างข้อมูลล่าสุด” เพื่ออัปเดตผล</p>
     <div class="table-wrap"><table>
-      <thead><tr><th>พนักงาน</th><th>หัวข้อที่ยังขาด</th><th>ต้นทางของคะแนน</th><th>สถานะรอบ</th></tr></thead>
+      <thead><tr><th>พนักงาน</th><th>หัวข้อที่ยังขาด</th><th>ต้นทางของคะแนน</th><th>สถานะรอบ</th><th>ทางลัด</th></tr></thead>
       <tbody>${pending.map(({ employee, row }) => {
         const modules = row.closureStatus === "FINALIZED" ? [sources[2]] : sources.filter((_, index) => {
           const scores = index === 0 ? row.scores.slice(0, 4) : row.scores.slice(index + 3, index + 4);
           return scores.includes(null);
         });
+        const shortcuts = [];
+        if (employee.isActive && modules.includes("Workday Insight")) shortcuts.push(["workday", "Workday Insight"]);
+        if (employee.isActive && !isLegacyAnnualPerformanceYear(Number(row.yearMonth.slice(0, 4)) + 543)
+          && modules.includes("Performance Summary")) shortcuts.push(["performance", "Performance Summary"]);
         return `<tr>
           <td><strong>${escapeHtml(employee.fullName)}</strong><br><small>${escapeHtml(employee.employeeCode)}</small></td>
           <td>${escapeHtml(row.missing.join(" / "))}</td><td>${escapeHtml(modules.join(" / "))}</td>
           <td>${annualClosureBadge(row.closureStatus)}</td>
+          <td><div class="actions-cell">${shortcuts.map(([source, label]) => `<button class="button button-ghost button-small" type="button"
+            data-pending-source="${source}" data-employee-id="${escapeHtml(employee.id)}" data-year-month="${escapeHtml(row.yearMonth)}"
+            aria-label="เปิด ${label} สำหรับ ${escapeHtml(employee.fullName)} · ${escapeHtml(row.yearMonth)}">${label}</button>`).join("") || "—"}</div></td>
         </tr>`;
       }).join("")}</tbody>
     </table></div>
   </details>`;
+}
+
+function openPendingScoreSource(source, employeeId, yearMonth) {
+  if (state.profile?.role !== "admin" || !/^\d{4}-(0[1-9]|1[0-2])$/.test(yearMonth)) return;
+  if (!state.compensation.preview?.employees.some(({ employee }) => employee.id === employeeId && employee.isActive)) return;
+  const [year, month] = yearMonth.split("-").map(Number);
+  if (source === "workday") {
+    if (state.workdayMonth !== yearMonth) {
+      state.attendanceMonthly = [];
+      state.leaveRecords = [];
+      state.workdayDataKey = "";
+    }
+    state.workdayMonth = yearMonth;
+    state.workdayYear = year;
+    state.workdayTab = "attendance";
+    state.attendanceEmployeeId = employeeId;
+    showView("workday");
+  } else if (source === "performance" && !isLegacyAnnualPerformanceYear(year + 543)) {
+    state.performanceYear = year + 543;
+    state.performanceMonth = month - 1;
+    state.performanceShortcutPeriod = yearMonth;
+    state.performanceEmployeeId = employeeId;
+    state.performanceTab = "entry";
+    state.performanceManualOverride = false;
+    showView("performance");
+  }
 }
 
 function renderCompensationPanel() {
@@ -1422,6 +1458,10 @@ function renderAnnualReport() {
     renderAnnualReport();
   });
   document.getElementById("previewCompensationButton")?.addEventListener("click", previewCompensationReport);
+  els.annualView.querySelectorAll("[data-pending-source]").forEach((button) => button.addEventListener("click", () => {
+    const { pendingSource, employeeId, yearMonth } = button.dataset;
+    openPendingScoreSource(pendingSource, employeeId, yearMonth);
+  }));
   document.getElementById("downloadCompensationSummaryButton")?.addEventListener("click", exportCompensationSummaryCsv);
   document.getElementById("downloadCompensationButton")?.addEventListener("click", exportCompensationCsv);
   const exportOptions = document.getElementById("annualExportOptions");
@@ -1819,6 +1859,8 @@ async function refreshPerformanceData({ force = false, quiet = false } = {}) {
   if (!state.user) return;
   const key = String(state.performanceYear || "");
   if (!force && state.performanceDataKey === key && !state.performanceLoading) return;
+  const request = { user: state.user };
+  state.performanceRequest = request;
   state.performanceLoading = true;
   if (!quiet) setSyncStatus("syncing", "กำลังโหลด Performance Summary");
   if (state.currentView === "performance") renderPerformance();
@@ -1826,27 +1868,35 @@ async function refreshPerformanceData({ force = false, quiet = false } = {}) {
     state.performanceEvaluations = [];
     state.performanceDataKey = key;
     state.performanceLoading = false;
+    state.performanceRequest = null;
     setSyncStatus("online", "โหลดข้อมูลย้อนหลังปี 2568 แล้ว");
     if (state.currentView === "performance") renderPerformance();
     return;
   }
   try {
-    const snapshot = await window.EmployeeHubDatabase.loadPerformanceSnapshot(state.performanceYear);
+    const snapshot = await window.EmployeeHubDatabase.loadPerformanceSnapshot(Number(key));
+    if (state.performanceRequest !== request || state.user !== request.user || Number(state.performanceYear) !== Number(key)) return;
     state.performanceSettings = snapshot.settings;
     state.performanceEvaluations = snapshot.evaluations;
     state.performanceYear = Number(snapshot.settings.activeYear) || Number(state.performanceYear);
     state.performanceDataKey = String(state.performanceYear);
-    if (!state.performanceEvaluations.some((record) => record.month === Number(state.performanceMonth))) {
+    const selectedPeriod = `${Number(state.performanceYear) - 543}-${String(Number(state.performanceMonth) + 1).padStart(2, "0")}`;
+    if (state.performanceShortcutPeriod !== selectedPeriod
+      && !state.performanceEvaluations.some((record) => record.month === Number(state.performanceMonth))) {
       state.performanceMonth = latestPerformanceMonth(state.performanceEvaluations);
     }
     setSyncStatus("online", "เชื่อมต่อแล้ว");
     if (state.currentView === "performance") renderPerformance();
   } catch (error) {
+    if (state.performanceRequest !== request || state.user !== request.user) return;
     console.error(error);
     setSyncStatus("error", "โหลด Performance ไม่สำเร็จ");
     if (!quiet) showToast(error.message || "โหลด Performance Summary ไม่สำเร็จ", "error");
   } finally {
-    state.performanceLoading = false;
+    if (state.performanceRequest === request) {
+      state.performanceRequest = null;
+      state.performanceLoading = false;
+    }
   }
 }
 
@@ -1897,6 +1947,7 @@ function renderPerformance() {
 
   document.getElementById("performanceYearPicker")?.addEventListener("change", (event) => {
     state.performanceYear = Number(event.target.value);
+    state.performanceShortcutPeriod = "";
     if (isLegacyAnnualPerformanceYear() && ["entry", "sync", "incentive"].includes(state.performanceTab)) state.performanceTab = "dashboard";
     state.performanceDataKey = "";
     state.performanceSyncKey = "";
@@ -1912,6 +1963,7 @@ function renderPerformance() {
   document.getElementById("performanceMonthPicker")?.addEventListener("change", (event) => {
     if (isLegacyAnnualPerformanceYear()) return;
     state.performanceMonth = Number(event.target.value);
+    state.performanceShortcutPeriod = "";
     state.performanceSyncKey = "";
     state.performanceSyncData = null;
     state.performanceIncentiveKey = "";
@@ -2725,25 +2777,32 @@ async function refreshWorkdayData({ force = false, quiet = false } = {}) {
   if (!state.user || !state.workdayMonth) return;
   const key = workdayDataKey();
   if (!force && state.workdayDataKey === key && !state.workdayLoading) return;
+  const request = { key, user: state.user };
+  state.workdayRequest = request;
   state.workdayLoading = true;
   if (!quiet) setBusy(true, "กำลังโหลด Workday Insight");
   if (state.currentView === "workday") renderWorkday();
   try {
     const snapshot = await window.EmployeeHubDatabase.loadWorkdaySnapshot(state.workdayMonth, state.workdayYear);
+    if (state.workdayRequest !== request || state.user !== request.user || workdayDataKey() !== key) return;
     state.attendanceMonthly = snapshot.attendanceMonthly;
     state.leaveRecords = snapshot.leaveRecords;
     state.workdaySettings = snapshot.settings;
     state.workdayDataKey = key;
     setSyncStatus("online", "เชื่อมต่อแล้ว");
   } catch (error) {
+    if (state.workdayRequest !== request || state.user !== request.user) return;
     console.error(error);
     setSyncStatus("error", "โหลด Workday ไม่สำเร็จ");
     if (!quiet) showToast(error.message || "โหลด Workday Insight ไม่สำเร็จ", "error");
   } finally {
-    state.workdayLoading = false;
-    state.loading = false;
-    els.refreshButton.disabled = false;
-    if (state.currentView === "workday") renderWorkday();
+    if (state.workdayRequest === request) {
+      state.workdayRequest = null;
+      state.workdayLoading = false;
+      state.loading = false;
+      els.refreshButton.disabled = false;
+      if (state.currentView === "workday") renderWorkday();
+    }
   }
 }
 
@@ -5125,6 +5184,7 @@ function bindGlobalEvents() {
     try {
       await window.EmployeeHubDatabase.signOut();
       state.user = null; state.profile = null;
+      state.performanceShortcutPeriod = "";
       state.compensation = { month: 0, request: null, preview: null, error: "" };
       setVisibleApp(false);
       showAuthMessage("ออกจากระบบแล้ว");
