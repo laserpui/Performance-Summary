@@ -998,6 +998,15 @@ function annualEligibleEmployees(data = state.annualData) {
     .sort((a, b) => (Number(a.sortOrder) || 999999) - (Number(b.sortOrder) || 999999) || a.fullName.localeCompare(b.fullName, "th"));
 }
 
+function summarizeRecordedLeave(leaves) {
+  const byType = { sick: 0, personal: 0, vacation: 0, other: 0 };
+  leaves.forEach((row) => {
+    const key = ["sick", "personal", "vacation"].includes(row.leaveType) ? row.leaveType : "other";
+    byType[key] += Number(row.days) || 0;
+  });
+  return { leaveDays: Object.values(byType).reduce((sum, days) => sum + days, 0), leaveByType: byType };
+}
+
 function annualEmployeeRows(data = state.annualData) {
   if (!data) return [];
   const legacyYear = Number(state.annualYear) === PERFORMANCE_LEGACY_ANNUAL_YEAR;
@@ -1009,11 +1018,6 @@ function annualEmployeeRows(data = state.annualData) {
     const incentives = data.incentives.filter((row) => row.employeeId === employee.id);
     const attendance = data.attendance.filter((row) => row.employeeId === employee.id);
     const leaves = data.leaveRecords.filter((row) => row.employeeId === employee.id);
-    const leaveByType = { sick: 0, personal: 0, vacation: 0, other: 0 };
-    leaves.forEach((row) => {
-      const key = ["sick", "personal", "vacation"].includes(row.leaveType) ? row.leaveType : "other";
-      leaveByType[key] += Number(row.days) || 0;
-    });
     return {
       employee,
       averageGpa,
@@ -1027,8 +1031,7 @@ function annualEmployeeRows(data = state.annualData) {
       serviceMonths: new Set(incentives.map((row) => row.yearMonth)).size,
       lateMinutes: attendance.reduce((sum, row) => sum + Number(row.lateMinutes || 0), 0),
       attendanceMonths: new Set(attendance.map((row) => row.yearMonth)).size,
-      leaveDays: leaves.reduce((sum, row) => sum + Number(row.days || 0), 0),
-      leaveByType,
+      ...summarizeRecordedLeave(leaves),
       rank: null,
     };
   });
@@ -1131,6 +1134,10 @@ function buildCompensationReport(snapshot) {
   const validScore = (score) => Number.isInteger(score) && score >= 20 && score <= 100 && score % 5 === 0;
   const closures = new Map(snapshot.closures.map((row) => [row.yearMonth, row.status]));
   const rowsByEmployee = new Map();
+  const months = new Set(snapshot.months);
+  const recordedIncentives = snapshot.incentives.filter((row) => months.has(row.yearMonth));
+  const recordedAttendance = snapshot.attendance.filter((row) => months.has(row.yearMonth));
+  const recordedLeave = snapshot.leaveRecords.filter((row) => months.has(row.yearMonth));
 
   for (const [index, yearMonth] of snapshot.months.entries()) {
     const closureStatus = closures.get(yearMonth) || "OPEN";
@@ -1139,7 +1146,11 @@ function buildCompensationReport(snapshot) {
     const attendance = new Map(snapshot.attendance.filter((row) => row.yearMonth === yearMonth).map((row) => [row.employeeId, row]));
     const entries = snapshot.entries.filter((row) => row.yearMonth === yearMonth);
     const overrides = snapshot.overrides.filter((row) => row.yearMonth === yearMonth);
-    const enrolled = new Set([...evaluations.keys(), ...attendance.keys(), ...entries.map((row) => row.employeeId), ...overrides.map((row) => row.employeeId)]);
+    const enrolled = new Set([
+      ...evaluations.keys(), ...attendance.keys(), ...entries.map((row) => row.employeeId), ...overrides.map((row) => row.employeeId),
+      ...recordedIncentives.filter((row) => row.yearMonth === yearMonth).map((row) => row.employeeId),
+      ...recordedLeave.filter((row) => row.yearMonth === yearMonth).map((row) => row.employeeId),
+    ]);
     const employees = snapshot.employees.filter((employee) =>
       (!employee.startDate || employee.startDate.slice(0, 7) <= yearMonth) && (employee.isActive || enrolled.has(employee.id)));
     const monthly = finalized ? [] : calculateMonthlySummaryFromData(entries, overrides, employees).rows;
@@ -1178,8 +1189,16 @@ function buildCompensationReport(snapshot) {
     const rows = rowsByEmployee.get(employee.id);
     const complete = rows.filter((row) => row.result);
     const finalized = complete.filter((row) => row.status === "FINALIZED");
+    const incentives = recordedIncentives.filter((row) => row.employeeId === employee.id);
+    const attendance = recordedAttendance.filter((row) => row.employeeId === employee.id);
+    const leaves = recordedLeave.filter((row) => row.employeeId === employee.id);
     return {
       employee, rows,
+      incentive: sumRecords(incentives),
+      incentiveMonths: new Set(incentives.map((row) => row.yearMonth)).size,
+      lateMinutes: attendance.reduce((sum, row) => sum + row.lateMinutes, 0),
+      attendanceMonths: new Set(attendance.map((row) => row.yearMonth)).size,
+      ...summarizeRecordedLeave(leaves),
       finalizedCount: finalized.length, finalizedGpa: average(finalized),
       completeCount: complete.length, combinedGpa: average(complete),
     };
@@ -1198,7 +1217,7 @@ function renderCompensationPanel() {
     dateStyle: "medium", timeStyle: "medium", timeZone: "Asia/Bangkok",
   }).format(new Date(report.fetchedAt));
   return `<article id="annualCompensationPanel" class="panel annual-no-print">
-    <div class="panel-head"><div><h2>ข้อมูลประเมินเงินเดือนและโบนัส</h2><p>รวมผลที่รับรองแล้วและคะแนนเบื้องต้นจากข้อมูลที่บันทึกล่าสุด</p></div></div>
+    <div class="panel-head"><div><h2>สรุปรายคนสำหรับประเมินเงินเดือนและโบนัส</h2><p>ผลประเมิน เงินพิเศษ เวลาสาย และวันลาจากข้อมูลล่าสุดในช่วงที่เลือก</p></div></div>
     <div class="toolbar">
       <div class="field compact-field"><label for="compensationThroughMonth">สรุปตั้งแต่มกราคมถึง</label>
         <select id="compensationThroughMonth" ${maxMonth ? "" : "disabled"}>
@@ -1206,22 +1225,28 @@ function renderCompensationPanel() {
         </select>
       </div>
       <button id="previewCompensationButton" class="button button-secondary" type="button" ${!maxMonth || loading ? "disabled" : ""}><i data-lucide="refresh-cw"></i>${loading ? "กำลังโหลดข้อมูลล่าสุด…" : "ดูตัวอย่างข้อมูลล่าสุด"}</button>
-      <button id="downloadCompensationButton" class="button button-primary" type="button" ${!visible.length || loading ? "disabled" : ""}><i data-lucide="file-down"></i>ดาวน์โหลด CSV</button>
+      <button id="downloadCompensationSummaryButton" class="button button-primary" type="button" ${!visible.length || loading ? "disabled" : ""}><i data-lucide="file-down"></i>ดาวน์โหลดสรุปรายคน (CSV)</button>
     </div>
     <div role="status" aria-live="polite">
       ${error ? `<p>${escapeHtml(error)}</p>` : ""}
-      ${report ? `<p>ดึงข้อมูล ${escapeHtml(loadedAt)} เวลาไทย · ${visible.length} คน · ไม่นับเดือนที่ข้อมูลไม่ครบในค่าเฉลี่ย</p>` : ""}
+      ${report ? `<p>ดึงข้อมูล ${escapeHtml(loadedAt)} เวลาไทย · ${visible.length} คน · ไม่นับเดือนที่คะแนนไม่ครบใน GPA · วันลานับตามเดือนที่เริ่มลา</p>` : ""}
     </div>
     ${report && !visible.length ? '<div class="empty-state"><p>ไม่พบพนักงานตามตัวกรองที่เลือก</p></div>' : ""}
     ${visible.length ? `<div class="table-wrap"><table>
-      <thead><tr><th>พนักงาน</th><th>GPA รับรองแล้ว</th><th>เดือนที่รับรองและมีคะแนนครบ</th><th>GPA รวมคะแนนเบื้องต้น</th><th>เดือนที่มีคะแนนครบทั้งหมด</th></tr></thead>
-      <tbody>${visible.map(({ employee, finalizedGpa, finalizedCount, combinedGpa, completeCount }) => `<tr>
+      <thead><tr><th>พนักงาน</th><th>GPA รับรองแล้ว</th><th>GPA รวมคะแนนเบื้องต้น</th><th>ความครบของคะแนน</th><th class="money">Incentive รวม (บาท)</th><th class="money">สาย (นาที)</th><th class="money">วันลาที่บันทึก</th></tr></thead>
+      <tbody>${visible.map(({ employee, rows, finalizedGpa, finalizedCount, combinedGpa, completeCount, incentive, incentiveMonths, lateMinutes, attendanceMonths, leaveDays }) => `<tr>
         <td><strong>${escapeHtml(employee.fullName)}</strong><br><small>${escapeHtml(employee.employeeCode)}</small></td>
-        <td>${gpa(finalizedGpa)}</td><td>${finalizedCount}</td><td>${gpa(combinedGpa)}</td><td>${completeCount}</td>
+        <td>${gpa(finalizedGpa)}<br><small>${finalizedCount} เดือน</small></td>
+        <td>${gpa(combinedGpa)}<br><small>${completeCount} เดือน</small></td>
+        <td>ครบ ${completeCount}/${rows.length} เดือน<br><small>เบื้องต้น ${completeCount - finalizedCount} · ขาด ${rows.length - completeCount}</small></td>
+        <td class="money">${incentiveMonths ? formatMoney(incentive.totalAmount) : "—"}<br><small>${incentiveMonths} เดือน</small></td>
+        <td class="money">${attendanceMonths ? formatNumber(lateMinutes, 0) : "—"}<br><small>${attendanceMonths} เดือน</small></td>
+        <td class="money">${formatNumber(leaveDays, 2)}</td>
       </tr>`).join("")}</tbody>
     </table></div>
     <details>
       <summary>ดูสถานะและคะแนนรายเดือน</summary>
+      <div class="toolbar"><button id="downloadCompensationButton" class="button button-secondary" type="button"><i data-lucide="file-down"></i>ดาวน์โหลดรายละเอียดรายเดือน (CSV)</button></div>
       <div class="table-wrap"><table>
         <thead><tr><th>พนักงาน</th><th>เดือน (ค.ศ.)</th><th>สถานะรอบ</th><th>สถานะคะแนน</th><th>GPA</th>${PERFORMANCE_KPIS.map((kpi) => `<th>${escapeHtml(kpi.title)}</th>`).join("")}<th>หัวข้อที่ข้อมูลไม่ครบ</th></tr></thead>
         <tbody>${visible.flatMap(({ employee, rows }) => rows.map((row) => {
@@ -1254,6 +1279,39 @@ async function previewCompensationReport() {
       if (state.currentView === "annual") renderAnnualReport();
     }
   }
+}
+
+function exportCompensationSummaryCsv() {
+  const { preview, request } = state.compensation;
+  if (state.profile?.role !== "admin" || !preview || request || preview.throughMonth !== compensationPeriod().throughMonth) return;
+  const rows = [[
+    "สรุปตั้งแต่เดือน (ค.ศ.)", "สรุปถึงเดือน (ค.ศ.)", "รหัสพนักงาน", "ชื่อพนักงาน",
+    "GPA รับรองแล้ว", "เดือนที่รับรองและมีคะแนนครบ", "GPA รวมคะแนนเบื้องต้น", "คะแนนเฉลี่ยรวมคะแนนเบื้องต้น (%)",
+    "เดือนที่มีคะแนนครบทั้งหมด", "เดือนที่มีคะแนนเบื้องต้น", "เดือนที่คะแนนไม่ครบ", "จำนวนเดือนในช่วงของพนักงาน",
+    "เดือนที่ยังไม่รับรอง", "เดือนที่ข้อมูลคะแนนไม่ครบ",
+    "ขายของ (บาท)", "เงินประเมิน (บาท)", "เงินเวลา (บาท)", "Incentive รวม (บาท)", "เดือนที่มี Incentive",
+    "สาย (นาที)", "เดือนที่มีข้อมูลเวลา", "วันลาที่บันทึก", "ลาป่วย", "ลากิจ", "พักร้อน", "ลาอื่น ๆ",
+    "เวลาดึงข้อมูล (UTC)",
+  ]];
+  const fromMonth = preview.throughMonth.slice(0, 4) + "-01";
+  for (const summary of preview.employees) {
+    if (state.annualEmployeeId !== "all" && summary.employee.id !== state.annualEmployeeId) continue;
+    const { employee, finalizedGpa, finalizedCount, combinedGpa, completeCount, incentive, incentiveMonths, lateMinutes, attendanceMonths, leaveDays, leaveByType } = summary;
+    const open = summary.rows.filter((row) => row.closureStatus !== "FINALIZED").map((row) => row.yearMonth);
+    const incomplete = summary.rows.filter((row) => row.status === "INCOMPLETE").map((row) => row.yearMonth);
+    rows.push([
+      fromMonth, preview.throughMonth, employee.employeeCode.trim(), employee.fullName.trim(),
+      finalizedGpa === null ? "" : roundedPerformanceGpa(finalizedGpa), finalizedCount,
+      combinedGpa === null ? "" : roundedPerformanceGpa(combinedGpa),
+      combinedGpa === null ? "" : Number((combinedGpa * 25).toFixed(2)),
+      completeCount, completeCount - finalizedCount, incomplete.length, summary.rows.length, open.join(" / "), incomplete.join(" / "),
+      incentiveMonths ? incentive.salesAmount : "", incentiveMonths ? incentive.evaluationAmount : "",
+      incentiveMonths ? incentive.timeAmount : "", incentiveMonths ? incentive.totalAmount : "", incentiveMonths,
+      attendanceMonths ? lateMinutes : "", attendanceMonths, leaveDays, leaveByType.sick, leaveByType.personal, leaveByType.vacation, leaveByType.other,
+      preview.fetchedAt,
+    ]);
+  }
+  if (rows.length > 1) downloadCsv(rows, `compensation-summary-${preview.throughMonth}.csv`);
 }
 
 function exportCompensationCsv() {
@@ -1335,6 +1393,7 @@ function renderAnnualReport() {
     renderAnnualReport();
   });
   document.getElementById("previewCompensationButton")?.addEventListener("click", previewCompensationReport);
+  document.getElementById("downloadCompensationSummaryButton")?.addEventListener("click", exportCompensationSummaryCsv);
   document.getElementById("downloadCompensationButton")?.addEventListener("click", exportCompensationCsv);
   const exportOptions = document.getElementById("annualExportOptions");
   exportOptions?.addEventListener("focusout", (event) => {

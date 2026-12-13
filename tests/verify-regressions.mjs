@@ -32,8 +32,8 @@ check('release version has one source of truth', () => {
 check('HTML assets are cache-busted and external icon script has integrity', () => {
   assert.match(html, /styles\.css\?v=1\.0\.19/);
   assert.match(html, /firebase-config\.js\?v=2\.0\.3/);
-  assert.match(html, /firebase-service\.js\?v=1\.0\.17/);
-  assert.match(html, /app\.js\?v=1\.0\.21/);
+  assert.match(html, /firebase-service\.js\?v=1\.0\.18/);
+  assert.match(html, /app\.js\?v=1\.0\.22/);
   assert.match(html, /integrity=['\x22]sha384-/);
   assert.match(html, /crossorigin=['\x22]anonymous['\x22]/);
 });
@@ -278,9 +278,9 @@ check('monthly and workday leave types use matching labels and unique colors', (
 
 check('compensation preview and CSV keep provisional and missing months separate from finalized results', () => {
   let exported;
-  const { state, buildCompensationReport, renderCompensationPanel, exportCompensationCsv } = Function(
+  const { state, buildCompensationReport, renderCompensationPanel, exportCompensationCsv, exportCompensationSummaryCsv } = Function(
     'window', 'captureDownload',
-    app + '\ndownloadCsv = captureDownload;\nreturn { state, buildCompensationReport, renderCompensationPanel, exportCompensationCsv };'
+    app + '\ndownloadCsv = captureDownload;\nreturn { state, buildCompensationReport, renderCompensationPanel, exportCompensationCsv, exportCompensationSummaryCsv };'
   )({ addEventListener() {} }, (rows, filename) => { exported = { rows, filename }; });
   state.profile = { role: 'admin' };
   state.annualYear = 2567;
@@ -300,8 +300,10 @@ check('compensation preview and CSV keep provisional and missing months separate
       { employeeId: 'a', month: 2, scores: [90, 90, 90, 90, 90, 90], disciplinePending: true },
     ],
     attendance: [
-      { employeeId: 'a', yearMonth: '2024-02', lateScore: 95 },
-      { employeeId: 'a', yearMonth: '2024-03', lateScore: 90 },
+      { employeeId: 'a', yearMonth: '2024-01', lateMinutes: 0, lateScore: 100 },
+      { employeeId: 'a', yearMonth: '2024-02', lateMinutes: 2, lateScore: 95 },
+      { employeeId: 'a', yearMonth: '2024-03', lateMinutes: 4, lateScore: 90 },
+      { employeeId: 'a', yearMonth: '2024-04', lateMinutes: 15, lateScore: 85 },
     ],
     entries: [
       { employeeId: 'a', yearMonth: '2024-02', date: '2024-02-06', status: 'WORK', scores: workScore },
@@ -309,6 +311,16 @@ check('compensation preview and CSV keep provisional and missing months separate
       { employeeId: 'a', yearMonth: '2024-03', date: '2024-03-05', status: 'WORK', scores: { C1: 2 } },
     ],
     overrides: [],
+    incentives: [
+      { employeeId: "a", yearMonth: "2024-01", salesAmount: 50, evaluationAmount: 100, timeAmount: 25, totalAmount: 175 },
+      { employeeId: "a", yearMonth: "2024-02", salesAmount: 20, evaluationAmount: 50, timeAmount: 10, totalAmount: 80 },
+      { employeeId: "a", yearMonth: "2024-04", salesAmount: 10, evaluationAmount: 25, timeAmount: 15, totalAmount: 50 },
+    ],
+    leaveRecords: [
+      { employeeId: "a", yearMonth: "2024-01", leaveType: "sick", days: 0.5 },
+      { employeeId: "a", yearMonth: "2024-03", leaveType: "vacation", days: 2 },
+      { employeeId: "a", yearMonth: "2024-04", leaveType: "other", days: 1 },
+    ],
   };
   state.compensation.preview = buildCompensationReport(snapshot);
   const [first, second] = state.compensation.preview.employees;
@@ -328,6 +340,16 @@ check('compensation preview and CSV keep provisional and missing months separate
   exportCompensationCsv();
   assert.equal(exported.rows.length, 6);
   const allProvisionalRow = exported.rows[2];
+  assert.equal(first.incentive.totalAmount, 255);
+  assert.equal(first.lateMinutes, 6);
+  assert.equal(first.attendanceMonths, 3);
+  assert.equal(first.leaveDays, 2.5);
+  assert.deepEqual(first.leaveByType, { sick: 0.5, personal: 0, vacation: 2, other: 0 });
+  exportCompensationSummaryCsv();
+  assert.equal(exported.filename, 'compensation-summary-2024-03.csv');
+  assert.equal(exported.rows.length, 3);
+  assert.deepEqual(exported.rows[1].slice(12, 26), ['2024-02 / 2024-03', '2024-03', 70, 150, 35, 255, 2, 6, 3, 2.5, 0.5, 0, 2, 0]);
+  assert.deepEqual(exported.rows[2].slice(14, 21), ['', '', '', '', 0, '', 0]);
   state.annualEmployeeId = 'a';
   exportCompensationCsv();
   assert.equal(exported.filename, 'compensation-review-2024-03.csv');
@@ -340,6 +362,9 @@ check('compensation preview and CSV keep provisional and missing months separate
   assert.deepEqual(exported.rows[2], allProvisionalRow);
   assert.deepEqual(exported.rows[3].slice(11, 13), ['', '']);
   assert.equal(exported.rows[3].at(-1), snapshot.fetchedAt);
+  exportCompensationSummaryCsv();
+  assert.equal(exported.rows.length, 2);
+  assert.equal(exported.rows[1][2], 'A');
   state.compensation.month = 2;
   exported = null;
   exportCompensationCsv();
@@ -368,12 +393,15 @@ const firestore = {
 const loadCompensationSnapshot = Function(
   'assertReady', 'parseYearMonth', 'firestoreApi', 'db', 'monthClosureFromSnapshot', 'employeeFromSnapshot',
   'performanceEvaluationFromSnapshot', 'attendanceFromSnapshot', 'monthlyEntryFromSnapshot', 'monthlyOverrideFromSnapshot',
-  'friendlyError', extract + '\nreturn loadCompensationSnapshot;'
-)(() => {}, () => ({ year: 2024, month: 2 }), firestore, null, identity, identity, identity, identity, identity, identity, identity);
+  'incentiveFromSnapshot', 'leaveFromSnapshot', 'friendlyError', extract + '\nreturn loadCompensationSnapshot;'
+)(() => {}, () => ({ year: 2024, month: 2 }), firestore, null, identity, identity, identity, identity, identity, identity, identity, identity, identity);
 const compensationSnapshot = await loadCompensationSnapshot('2024-02');
 assert.deepEqual(compensationSnapshot.months, ['2024-01', '2024-02']);
 assert.deepEqual(reads.filter((source) => source.constraint?.operator === 'in').map((source) => source.constraint.value),
-  [['2024-02'], ['2024-02'], ['2024-02']]);
+  [['2024-02'], ['2024-02']]);
+for (const name of ['attendanceMonthly', 'serviceIncentives', 'leaveRecords']) {
+  assert.deepEqual(reads.find((source) => source.name === name).constraint, { key: 'year', operator: '==', value: 2024 });
+}
 assert.equal(reads.find((source) => source.name === 'evaluations').constraint.value, 2567);
 changeClosure = true;
 await assert.rejects(loadCompensationSnapshot('2024-02'), /สถานะรอบเดือนเปลี่ยน/);

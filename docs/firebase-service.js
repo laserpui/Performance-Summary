@@ -1910,10 +1910,13 @@
       const readOpenMonths = (name, map) => openMonths.length
         ? read(name, map, firestoreApi.where("yearMonth", "in", openMonths))
         : Promise.resolve([]);
-      const [employees, evaluations, attendance, entries, overrides] = await Promise.all([
+      const reportYear = firestoreApi.where("year", "==", year);
+      const [employees, evaluations, attendance, incentives, leaveRecords, entries, overrides] = await Promise.all([
         read("employees", employeeFromSnapshot),
         read("evaluations", performanceEvaluationFromSnapshot, firestoreApi.where("year", "==", year + 543)),
-        readOpenMonths("attendanceMonthly", attendanceFromSnapshot),
+        read("attendanceMonthly", attendanceFromSnapshot, reportYear),
+        read("serviceIncentives", incentiveFromSnapshot, reportYear),
+        read("leaveRecords", leaveFromSnapshot, reportYear),
         readOpenMonths("dailyPerformanceEntries", monthlyEntryFromSnapshot),
         readOpenMonths("monthlyPerformanceOverrides", monthlyOverrideFromSnapshot),
       ]);
@@ -1924,7 +1927,7 @@
         throw new Error("สถานะรอบเดือนเปลี่ยนระหว่างโหลดข้อมูล กรุณากดดูตัวอย่างใหม่");
       }
       return {
-        months, closures, evaluations, attendance, entries, overrides,
+        months, closures, evaluations, attendance, entries, overrides, incentives, leaveRecords,
         employees: employees.filter((row) => row.fullName)
           .sort((a, b) => (a.sortOrder - b.sortOrder) || a.fullName.localeCompare(b.fullName, "th")),
         fetchedAt: new Date().toISOString(),
