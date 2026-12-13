@@ -33,7 +33,7 @@ check('HTML assets are cache-busted and external icon script has integrity', () 
   assert.match(html, /styles\.css\?v=1\.0\.19/);
   assert.match(html, /firebase-config\.js\?v=2\.0\.3/);
   assert.match(html, /firebase-service\.js\?v=1\.0\.18/);
-  assert.match(html, /app\.js\?v=1\.0\.22/);
+  assert.match(html, /app\.js\?v=1\.0\.23/);
   assert.match(html, /integrity=['\x22]sha384-/);
   assert.match(html, /crossorigin=['\x22]anonymous['\x22]/);
 });
@@ -345,6 +345,17 @@ check('compensation preview and CSV keep provisional and missing months separate
   assert.equal(first.attendanceMonths, 3);
   assert.equal(first.leaveDays, 2.5);
   assert.deepEqual(first.leaveByType, { sick: 0.5, personal: 0, vacation: 2, other: 0 });
+  assert.match(renderCompensationPanel(), /ติดตามคะแนนที่รอกรอก · 2024-03 · 2\/2 คน/);
+  assert.match(renderCompensationPanel(), /Monthly Performance \/ Performance Summary/);
+  const ready = structuredClone(snapshot);
+  ready.employees = ready.employees.slice(0, 1);
+  ready.entries.find((row) => row.yearMonth === '2024-03').scores = workScore;
+  ready.evaluations.find((row) => row.month === 2).disciplinePending = false;
+  state.compensation.preview = buildCompensationReport(ready);
+  assert.match(renderCompensationPanel(), /คะแนนเดือน 2024-03 ครบแล้ว 1 คน/);
+  assert.doesNotMatch(renderCompensationPanel(), /ติดตามคะแนนที่รอกรอก/);
+  assert.equal(state.compensation.preview.employees[0].rows[2].status, 'PRELIMINARY');
+  state.compensation.preview = buildCompensationReport(snapshot);
   exportCompensationSummaryCsv();
   assert.equal(exported.filename, 'compensation-summary-2024-03.csv');
   assert.equal(exported.rows.length, 3);

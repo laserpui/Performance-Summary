@@ -1206,6 +1206,34 @@ function buildCompensationReport(snapshot) {
   return { employees, fetchedAt: snapshot.fetchedAt, throughMonth: snapshot.months.at(-1) };
 }
 
+function renderCompensationPendingScores(employees, throughMonth) {
+  const selectedRows = employees.flatMap(({ employee, rows }) => rows
+    .filter((row) => row.yearMonth === throughMonth)
+    .map((row) => ({ employee, row })));
+  if (!selectedRows.length) return "";
+  const pending = selectedRows.filter(({ row }) => row.missing.length);
+  const sources = ["Monthly Performance", "Workday Insight", "Performance Summary"];
+  if (!pending.length) return `<p class="badge badge-ready">คะแนนเดือน ${escapeHtml(throughMonth)} ครบแล้ว ${selectedRows.length} คน</p>`;
+  return `<details>
+    <summary>ติดตามคะแนนที่รอกรอก · ${escapeHtml(throughMonth)} · ${pending.length}/${selectedRows.length} คน</summary>
+    <p>เมื่อบันทึกคะแนนที่ต้นทางแล้ว กด “ดูตัวอย่างข้อมูลล่าสุด” เพื่ออัปเดตผล</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>พนักงาน</th><th>หัวข้อที่ยังขาด</th><th>ต้นทางของคะแนน</th><th>สถานะรอบ</th></tr></thead>
+      <tbody>${pending.map(({ employee, row }) => {
+        const modules = row.closureStatus === "FINALIZED" ? [sources[2]] : sources.filter((_, index) => {
+          const scores = index === 0 ? row.scores.slice(0, 4) : row.scores.slice(index + 3, index + 4);
+          return scores.includes(null);
+        });
+        return `<tr>
+          <td><strong>${escapeHtml(employee.fullName)}</strong><br><small>${escapeHtml(employee.employeeCode)}</small></td>
+          <td>${escapeHtml(row.missing.join(" / "))}</td><td>${escapeHtml(modules.join(" / "))}</td>
+          <td>${annualClosureBadge(row.closureStatus)}</td>
+        </tr>`;
+      }).join("")}</tbody>
+    </table></div>
+  </details>`;
+}
+
 function renderCompensationPanel() {
   const { maxMonth, month, throughMonth } = compensationPeriod();
   const { request, preview, error } = state.compensation;
@@ -1244,6 +1272,7 @@ function renderCompensationPanel() {
         <td class="money">${formatNumber(leaveDays, 2)}</td>
       </tr>`).join("")}</tbody>
     </table></div>
+    ${renderCompensationPendingScores(visible, throughMonth)}
     <details>
       <summary>ดูสถานะและคะแนนรายเดือน</summary>
       <div class="toolbar"><button id="downloadCompensationButton" class="button button-secondary" type="button"><i data-lucide="file-down"></i>ดาวน์โหลดรายละเอียดรายเดือน (CSV)</button></div>
